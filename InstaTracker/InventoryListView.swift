@@ -20,8 +20,10 @@ struct InventoryListView: View {
     @State private var rowMetricsByItemID: [UUID: InventoryRowMetrics] = [:]
     @State private var scopedItemLookup: [UUID: InventoryItem] = [:]
     @State private var filteredItemIDs: [UUID] = []
+    @State private var filterDatasetVersion = 0
     @State private var activeFilterRequestKey = ""
     @State private var activeFilterToken = UUID()
+    @State private var filterTask: Task<Void, Never>?
     @State private var isFiltering = false
 
     private var activeOrganizationId: String {
@@ -45,24 +47,23 @@ struct InventoryListView: View {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private var scopedDataToken: Int {
+    private var scopedRevisionToken: Int {
+        let scoped = scopedItems
         var hasher = Hasher()
-        hasher.combine(scopedItems.count)
-        for item in scopedItems {
+        hasher.combine(activeOrganizationId)
+        hasher.combine(settings.normalizedActiveStoreID)
+        hasher.combine(session.inventoryDepartmentScope.sorted())
+        hasher.combine(scoped.count)
+        for item in scoped {
             hasher.combine(item.id)
+            hasher.combine(item.revision)
             hasher.combine(item.lastModified.timeIntervalSinceReferenceDate)
-            hasher.combine(item.isOnSale)
-            hasher.combine(item.salePercentage)
-            hasher.combine(item.department ?? "")
-            hasher.combine(item.departmentLocation ?? "")
-            hasher.combine(item.batches.count)
         }
         return hasher.finalize()
     }
 
     private var filteredItems: [InventoryItem] {
-        guard !normalizedSearchQuery.isEmpty else { return scopedItems }
-        return filteredItemIDs.compactMap { scopedItemLookup[$0] }
+        filteredItemIDs.compactMap { scopedItemLookup[$0] }
     }
     
     var body: some View {
@@ -152,43 +153,51 @@ struct InventoryListView: View {
         .onChange(of: searchText) { _, _ in
             applyFilterAsync(with: filterSnapshots, query: normalizedSearchQuery)
         }
-        .onChange(of: scopedDataToken) { _, _ in
+        .onChange(of: scopedRevisionToken) { _, _ in
+            inventoryShareURL = nil
             rebuildFilterIndexAndApply()
         }
         .onChange(of: settings.normalizedActiveStoreID) { _, _ in
-            rebuildFilterIndexAndApply()
             refreshScopedInventoryFromRemote()
         }
         .onChange(of: activeOrganizationId) { _, _ in
-            rebuildFilterIndexAndApply()
             refreshScopedInventoryFromRemote()
         }
-        .onChange(of: scopedItems.count) { _, _ in
-            inventoryShareURL = nil
+        .onDisappear {
+            filterTask?.cancel()
+            filterTask = nil
+            activeFilterToken = UUID()
+            isFiltering = false
         }
     }
 
     private func rebuildFilterIndexAndApply() {
-        let snapshots = scopedItems.enumerated().map { index, item in
-            InventoryFilterSnapshot(item: item, orderIndex: index)
+        let currentScopedItems = scopedItems
+        let snapshots = currentScopedItems.map { item in
+            InventoryFilterSnapshot(item: item, settings: settings)
         }
         filterSnapshots = snapshots
-        scopedItemLookup = Dictionary(uniqueKeysWithValues: scopedItems.map { ($0.id, $0) })
+        scopedItemLookup = Dictionary(uniqueKeysWithValues: currentScopedItems.map { ($0.id, $0) })
         rowMetricsByItemID = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.id, $0.metrics) })
+        filterDatasetVersion = filterDatasetVersion &+ 1
         applyFilterAsync(with: snapshots, query: normalizedSearchQuery)
     }
 
     private func applyFilterAsync(with snapshots: [InventoryFilterSnapshot], query: String) {
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalized.isEmpty {
-            filteredItemIDs = snapshots.map(\.id)
+            filterTask?.cancel()
+            filterTask = nil
+            let ids = snapshots.map(\.id)
+            if filteredItemIDs != ids {
+                filteredItemIDs = ids
+            }
             activeFilterRequestKey = ""
             isFiltering = false
             return
         }
 
-        let datasetKey = InventoryFilterEngine.datasetKey(for: snapshots)
-        let requestKey = "\(datasetKey)|\(normalized)"
+        let requestKey = "\(filterDatasetVersion)|\(normalized)"
         if isFiltering && activeFilterRequestKey == requestKey {
             return
         }
@@ -198,24 +207,17 @@ struct InventoryListView: View {
         activeFilterToken = token
         isFiltering = true
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            guard InventoryFilterCoordinator.shared.begin(key: requestKey) else {
-                DispatchQueue.main.async {
-                    if activeFilterToken == token {
-                        isFiltering = false
-                    }
-                }
-                return
-            }
-            defer { InventoryFilterCoordinator.shared.end(key: requestKey) }
-
-            let ids = InventoryFilterEngine.filterIDs(snapshots: snapshots, query: normalized)
-            DispatchQueue.main.async {
-                guard activeFilterToken == token else { return }
+        filterTask?.cancel()
+        filterTask = Task {
+            let ids = await Task.detached(priority: .utility) {
+                InventoryFilterEngine.filterIDs(snapshots: snapshots, query: normalized)
+            }.value
+            guard !Task.isCancelled, activeFilterToken == token else { return }
+            if filteredItemIDs != ids {
                 filteredItemIDs = ids
-                isFiltering = false
-                activeFilterRequestKey = ""
             }
+            isFiltering = false
+            activeFilterRequestKey = ""
         }
     }
 
@@ -262,7 +264,6 @@ private struct LazyDestinationView<Content: View>: View {
 struct InventoryItemRow: View {
     let item: InventoryItem
     fileprivate let metrics: InventoryRowMetrics?
-    @StateObject private var settings = AppSettings.shared
     
     private static let summaryDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -280,6 +281,18 @@ struct InventoryItemRow: View {
 
     private var frontStockQuantity: Double {
         metrics?.frontStockQuantity ?? item.frontStockQuantity
+    }
+
+    private var totalQuantityText: String {
+        metrics?.totalQuantityText ?? AppSettings.shared.formattedQuantityForDisplay(totalQuantity, item: item)
+    }
+
+    private var backStockQuantityText: String {
+        metrics?.backStockQuantityText ?? AppSettings.shared.formattedQuantityForDisplay(backStockQuantity, item: item)
+    }
+
+    private var frontStockQuantityText: String {
+        metrics?.frontStockQuantityText ?? AppSettings.shared.formattedQuantityForDisplay(frontStockQuantity, item: item)
     }
 
     private var quickBatchSummary: String? {
@@ -329,7 +342,7 @@ struct InventoryItemRow: View {
                 
                 // Total quantity and sale badge
                 HStack(spacing: 8) {
-                    Text("Total: \(settings.formattedQuantityForDisplay(totalQuantity, item: item))")
+                    Text("Total: \(totalQuantityText)")
                         .font(.subheadline)
                         .foregroundStyle(.blue)
                     
@@ -346,8 +359,8 @@ struct InventoryItemRow: View {
                 }
 
                 HStack(spacing: 10) {
-                    Text("Back: \(settings.formattedQuantityForDisplay(backStockQuantity, item: item))")
-                    Text("Front: \(settings.formattedQuantityForDisplay(frontStockQuantity, item: item))")
+                    Text("Back: \(backStockQuantityText)")
+                    Text("Front: \(frontStockQuantityText)")
                 }
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -367,15 +380,18 @@ struct InventoryItemRow: View {
     }
 }
 
-private struct InventoryRowMetrics {
+private struct InventoryRowMetrics: Sendable {
     let totalQuantity: Double
     let backStockQuantity: Double
     let frontStockQuantity: Double
     let quickBatchSummary: String?
     let placementLabel: String?
+    let totalQuantityText: String
+    let backStockQuantityText: String
+    let frontStockQuantityText: String
 }
 
-private struct InventoryFilterSnapshot: Identifiable {
+private struct InventoryFilterSnapshot: Identifiable, Sendable {
     static let summaryDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .short
@@ -383,13 +399,11 @@ private struct InventoryFilterSnapshot: Identifiable {
     }()
 
     let id: UUID
-    let orderIndex: Int
     let searchBlob: String
     let metrics: InventoryRowMetrics
 
-    init(item: InventoryItem, orderIndex: Int) {
+    init(item: InventoryItem, settings: AppSettings) {
         self.id = item.id
-        self.orderIndex = orderIndex
         let searchTags = item.tags.joined(separator: " ")
         self.searchBlob = [
             item.name.lowercased(),
@@ -409,7 +423,9 @@ private struct InventoryFilterSnapshot: Identifiable {
             quickBatchSummary = nil
         } else {
             let batchCount = item.batches.count
-            if let nextDate = item.batches.map(\.expirationDate).min() {
+            if !item.hasExpiration {
+                quickBatchSummary = "\(batchCount) batch\(batchCount == 1 ? "" : "es") • No expiration"
+            } else if let nextDate = item.batches.map(\.expirationDate).min() {
                 quickBatchSummary = "\(batchCount) batch\(batchCount == 1 ? "" : "es") • Next exp \(Self.summaryDateFormatter.string(from: nextDate))"
             } else {
                 quickBatchSummary = "\(batchCount) batch\(batchCount == 1 ? "" : "es")"
@@ -430,50 +446,19 @@ private struct InventoryFilterSnapshot: Identifiable {
             backStockQuantity: backStockQuantity,
             frontStockQuantity: frontStockQuantity,
             quickBatchSummary: quickBatchSummary,
-            placementLabel: placementLabel
+            placementLabel: placementLabel,
+            totalQuantityText: settings.formattedQuantityForDisplay(totalQuantity, item: item),
+            backStockQuantityText: settings.formattedQuantityForDisplay(backStockQuantity, item: item),
+            frontStockQuantityText: settings.formattedQuantityForDisplay(frontStockQuantity, item: item)
         )
     }
 }
 
 private enum InventoryFilterEngine {
-    static func datasetKey(for snapshots: [InventoryFilterSnapshot]) -> String {
-        var hasher = Hasher()
-        hasher.combine(snapshots.count)
-        for snapshot in snapshots {
-            hasher.combine(snapshot.id)
-            hasher.combine(snapshot.orderIndex)
-            hasher.combine(snapshot.searchBlob)
-        }
-        return String(hasher.finalize())
-    }
-
-    static func filterIDs(snapshots: [InventoryFilterSnapshot], query: String) -> [UUID] {
+    nonisolated static func filterIDs(snapshots: [InventoryFilterSnapshot], query: String) -> [UUID] {
         snapshots
-            .filter { $0.searchBlob.contains(query) }
-            .sorted { $0.orderIndex < $1.orderIndex }
-            .map(\.id)
-    }
-}
-
-private final class InventoryFilterCoordinator {
-    static let shared = InventoryFilterCoordinator()
-
-    private var inFlight: Set<String> = []
-    private let lock = NSLock()
-
-    private init() {}
-
-    func begin(key: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !inFlight.contains(key) else { return false }
-        inFlight.insert(key)
-        return true
-    }
-
-    func end(key: String) {
-        lock.lock()
-        inFlight.remove(key)
-        lock.unlock()
+            .compactMap { snapshot in
+                snapshot.searchBlob.contains(query) ? snapshot.id : nil
+            }
     }
 }

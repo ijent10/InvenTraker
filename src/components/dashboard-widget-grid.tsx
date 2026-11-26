@@ -7,7 +7,8 @@ import { ArrowRight, Settings2 } from "lucide-react"
 import { Panel } from "@/components/ui"
 import { ShiftNotesWidget } from "@/components/shift-notes-widget"
 import { readCloudWorkspacePreferences } from "@/lib/cloud-preferences"
-import { dashboardWidgets, type ShiftNote } from "@/lib/demo-data"
+import type { ShiftNote } from "@/lib/demo-data"
+import { dashboardWidgets } from "@/lib/dashboard-widgets"
 import { DASHBOARD_LAYOUT_EVENT, normalizeDashboardWidgetIds, readDashboardWidgetIds, storeDashboardWidgetIds } from "@/lib/dashboard-layout"
 
 function widgetSpan(size: string, kind: "tile" | "widget") {

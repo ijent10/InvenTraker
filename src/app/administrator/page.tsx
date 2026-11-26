@@ -1,3 +1,4 @@
+import { ASSISTANT_ENABLED } from "@/lib/features"
 import {
   BadgeDollarSign,
   BookOpenText,
@@ -42,7 +43,7 @@ export default async function AdministratorPage() {
     <>
       <PageHeader
         title="Administrator"
-        description="Global InvenTraker controls for legal content, support, organizations, stores, users, subscriptions, and assistant data boundaries."
+        description="Global InvenTraker controls for legal content, support, organizations, stores, users, and subscriptions."
         actions={<><ButtonLink href="/administrator/event-delivery" variant="secondary">Delivery status</ButtonLink><ActionButton icon={<Save className="h-4 w-4" />}>Save administrator changes</ActionButton></>}
       />
 
@@ -67,6 +68,7 @@ export default async function AdministratorPage() {
           </div>
         </Panel>
 
+        {ASSISTANT_ENABLED && (
         <Panel className="p-4">
           <div className="mb-4 flex items-start gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-md bg-[var(--app-accent-soft)] text-[var(--app-accent)]">
@@ -102,6 +104,7 @@ export default async function AdministratorPage() {
             </div>
           </div>
         </Panel>
+        )}
       </div>
 
       <div className="mt-6 grid gap-6 xl:grid-cols-2">

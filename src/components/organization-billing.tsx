@@ -52,7 +52,7 @@ export function OrganizationBilling() {
         <span className="block text-lg font-semibold">{plan.name}</span><span className="mt-2 block text-2xl font-bold">{money(plan.baseCents)}<span className="text-sm font-normal"> / month</span></span>
         <span className="mt-3 block text-sm">{plan.includedStores} {plan.includedStores === 1 ? "store" : "stores"} · {plan.includedEmployeesPerStore} employees per store</span>
         <span className="mt-2 block text-sm">Extra store: {money(plan.extraStoreCents)}/month<br />Extra employee: {money(plan.extraEmployeeCents)}/month</span>
-        <span className="mt-3 block text-sm">{id === "builder" ? "Inventory operations" : id === "basic" ? "Inventory, health checks and files" : "All Basic features, Assistant and branding"}</span>
+        <span className="mt-3 block text-sm">{id === "builder" ? "Inventory operations" : id === "basic" ? "Inventory, health checks and files" : "All Basic features and branding"}</span>
       </button>
     })}</div>
     <p className="text-sm text-slate-400">Employees count only at their primary store. Each store has its own employee allowance, including additional paid stores. Pending invitations and organization owners are excluded.</p>

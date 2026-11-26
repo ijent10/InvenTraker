@@ -1,4 +1,4 @@
-import { dashboardWidgets } from "@/lib/demo-data"
+import { dashboardWidgets } from "@/lib/dashboard-widgets"
 
 export const DASHBOARD_LAYOUT_STORAGE_KEY = "inventracker.dashboardLayout"
 export const DASHBOARD_LAYOUT_EVENT = "inventracker-dashboard-layout-change"

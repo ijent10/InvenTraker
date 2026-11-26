@@ -181,7 +181,7 @@ function UploadPanel({ categories }: { categories: CompanyFileCategory[] }) {
         <div>
           <h2 className="font-semibold text-[var(--app-text)]">Add company file</h2>
           <p className="app-tip mt-1 text-sm leading-6 text-[var(--app-muted)]">
-            Uploads enter draft or approval review before the assistant treats them as authoritative.
+            Uploads enter draft or approval review before they become approved references.
           </p>
         </div>
       </div>
@@ -320,7 +320,7 @@ export function CompanyFilesManager({
             </div>
             <div>
               <p className="font-semibold text-[var(--app-text)]">{files.filter((file) => file.approvedStatus === "approved").length} approved files</p>
-              <p className="text-xs text-[var(--app-muted)]">Current assistant-authoritative source pool</p>
+              <p className="text-xs text-[var(--app-muted)]">Current approved reference library</p>
             </div>
           </div>
         </Panel>

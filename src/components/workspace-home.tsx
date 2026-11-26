@@ -1,6 +1,7 @@
 "use client"
 
 import Link from "next/link"
+import { isWorkspaceWidgetEnabled } from "@/lib/features"
 import { useEffect, useRef, useState, type PointerEvent, type KeyboardEvent } from "react"
 import { GripVertical, MoveDownRight, Plus, Undo2, X } from "lucide-react"
 import { useAuthSession } from "@/lib/auth-session"
@@ -23,7 +24,7 @@ export function WorkspaceHome({ shiftNotes = [] }: { widgetStats?: Stats; shiftN
   const session = useAuthSession()
   const [device, setDevice] = useState<DeviceClass | null>(null)
   const [layout, setLayout] = useState<DashboardLayout | null>(null)
-  const providers = useWorkspaceData(session.orgId, session.user?.uid, session.status === "ready" && Boolean(layout), layout?.widgets.map((item) => item.widgetDefinitionId).sort().join(",") ?? "")
+  const providers = useWorkspaceData(session.orgId, session.user?.uid, session.status === "ready" && Boolean(layout), layout?.widgets.filter((item) => isWorkspaceWidgetEnabled(item.widgetDefinitionId)).map((item) => item.widgetDefinitionId).sort().join(",") ?? "")
   const [editing, setEditing] = useState(false)
   const [history, setHistory] = useState<DashboardLayout[]>([])
   const [catalog, setCatalog] = useState(false)
@@ -185,7 +186,8 @@ export function WorkspaceHome({ shiftNotes = [] }: { widgetStats?: Stats; shiftN
   if (!layout) return <section id="workspace" className="mt-6 rounded-panel bg-[var(--app-panel)] p-6" role="status">{message || "Loading your home screen…"}{message && <button className="ml-3 underline" onClick={() => setLoadAttempt((value) => value + 1)}>Retry</button>}</section>
 
   const permitted = legacyWidgetRegistry.permitted((permission) => session.can(permission as Parameters<typeof session.can>[0]))
-  const contentWidget = layout.widgets.find((item) => item.id === contentWidgetId) ?? layout.widgets[0]
+  const visibleWidgets = layout.widgets.filter((item) => isWorkspaceWidgetEnabled(item.widgetDefinitionId))
+  const contentWidget = visibleWidgets.find((item) => item.id === contentWidgetId) ?? visibleWidgets[0]
   const contentOptions = contentWidget ? providers.data?.widgets[contentWidget.widgetDefinitionId]?.candidates ?? [] : []
   return <section id="workspace" className="mt-6 scroll-mt-28" aria-label="Your home widgets">
     <div className="mb-4 flex flex-wrap items-center gap-3 text-sm">
@@ -212,16 +214,16 @@ export function WorkspaceHome({ shiftNotes = [] }: { widgetStats?: Stats; shiftN
     {editing && contentWidget && <details className="workspace-toolbar">
       <summary className="cursor-pointer py-2 font-medium">Widget content</summary>
       <div className="flex flex-wrap items-center gap-3">
-        <label>Widget <select aria-label="Content widget" value={contentWidget.id} onChange={(event) => setContentWidgetId(event.target.value)}>{layout.widgets.map((item) => <option key={item.id} value={item.id}>{legacyWidgetRegistry.get(item.widgetDefinitionId)?.title}</option>)}</select></label>
+        <label>Widget <select aria-label="Content widget" value={contentWidget.id} onChange={(event) => setContentWidgetId(event.target.value)}>{layout.widgets.filter((item) => isWorkspaceWidgetEnabled(item.widgetDefinitionId)).map((item) => <option key={item.id} value={item.id}>{legacyWidgetRegistry.get(item.widgetDefinitionId)?.title}</option>)}</select></label>
         <label>Shape <select aria-label="Widget shape override" disabled={saving} value={contentWidget.shapeOverride ?? "home"} onChange={(event) => change({ ...layout, widgets: layout.widgets.map((item) => item.id === contentWidget.id ? { ...item, shapeOverride: event.target.value === "home" ? undefined : event.target.value as WidgetShape } : item) })}><option value="home">Use home shape</option>{legacyWidgetRegistry.get(contentWidget.widgetDefinitionId)?.supportedShapes.map((shape) => <option key={shape} value={shape}>{shape.replace("-", " ")}</option>)}</select></label>
         <label>Content <select aria-label="Content mode" disabled={saving} value={contentWidget.mode} onChange={(event) => change({ ...layout, widgets: layout.widgets.map((item) => item.id === contentWidget.id ? { ...item, mode: event.target.value as typeof item.mode, pinnedContentId: event.target.value === "pinned" ? contentOptions[0]?.id : undefined } : item) })}><option value="fixed">Summary</option><option value="automatic">Automatic priorities</option><option value="pinned" disabled={!contentOptions.length}>Pinned priority</option></select></label>
         {contentWidget.mode === "pinned" && <label>Priority <select aria-label="Pinned priority" disabled={saving} value={contentWidget.pinnedContentId ?? ""} onChange={(event) => change({ ...layout, widgets: layout.widgets.map((item) => item.id === contentWidget.id ? { ...item, pinnedContentId: event.target.value } : item) })}>{!contentOptions.some((item) => item.id === contentWidget.pinnedContentId) && <option value={contentWidget.pinnedContentId ?? ""}>Priority no longer available</option>}{contentOptions.map((item) => <option key={item.id} value={item.id}>{item.title} — {item.summary}</option>)}</select></label>}
       </div>
       <p className="text-sm text-[var(--app-muted)]">Priorities appear in large and extra-large widgets. Automatic content uses urgency and impact. A resolved pinned priority returns to the summary.</p>
     </details>}
-    {layout.widgets.length === 0 && <p className="p-8 text-center text-[var(--app-muted)]">Your home screen is empty. Add widgets from Personal Settings → Customize your home screen.</p>}
+    {visibleWidgets.length === 0 && <p className="p-8 text-center text-[var(--app-muted)]">Your home screen is empty. Add widgets from Personal Settings → Customize your home screen.</p>}
     <div ref={grid} className="workspace-grid" style={{ gridTemplateColumns: `repeat(${workspaceColumns[layout.deviceClass]}, minmax(0, 1fr))` }}>
-      {layout.widgets.map((widget) => {
+      {visibleWidgets.map((widget) => {
         const definition = legacyWidgetRegistry.get(widget.widgetDefinitionId)!
         const legacy = dashboardWidgets.find((item) => item.id === widget.widgetDefinitionId)!
         const allowed = definition.permissions.every((permission) => session.can(permission as Parameters<typeof session.can>[0]))

@@ -12,7 +12,7 @@ export default async function NewProductPage() {
     <>
       <PageHeader
         title="Add catalog product"
-        description="Create reusable product identity, nutrition, display assignment, and assistant enrichment details. This does not add live store stock by itself."
+        description="Create reusable product identity, nutrition, display assignment, and product enrichment details. This does not add live store stock by itself."
         actions={
           <ButtonLink href="/inventory" variant="secondary" icon={<ArrowLeft className="h-4 w-4" />}>
             Back to inventory

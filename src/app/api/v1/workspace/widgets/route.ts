@@ -1,3 +1,4 @@
+import { isWorkspaceWidgetEnabled } from "@/lib/features"
 import { assertStoreAccess, canAccessMobileStore, canMobile, mobileAssignedStores, mobileError, mobileRecord, MobileApiError, orgCollection, requireMobilePrincipal } from "@/lib/mobile-api"
 import { buildWorkspaceSummaries, requiredWorkspaceSources, type SourceResult, type WorkspaceSource, workspaceProviders } from "@/lib/workspace-providers"
 
@@ -22,7 +23,8 @@ export async function GET(request: Request) {
     const principal = await requireMobilePrincipal(request)
     if (String(principal.member.status ?? "active").toLowerCase() !== "active") throw new MobileApiError("An active membership is required.", 403, "account_inactive")
     const query = new URL(request.url).searchParams
-    const ids = query.has("widgets") ? [...new Set((query.get("widgets") || "").split(",").filter((id) => Object.hasOwn(workspaceProviders, id)))] : Object.keys(workspaceProviders)
+    const requestedIds = query.has("widgets") ? [...new Set((query.get("widgets") || "").split(",").filter((id) => Object.hasOwn(workspaceProviders, id)))] : Object.keys(workspaceProviders)
+    const ids = requestedIds.filter(isWorkspaceWidgetEnabled)
     const directory = await orgCollection(principal, "stores").select("name", "code", "address", "location").limit(2001).get()
     const stores = directory.docs.filter((doc) => { const data = doc.data(); return canAccessMobileStore(principal, doc.id, data.name, data.code, data.address, data.location) }).map((doc) => ({ id: doc.id, name: String(doc.data().name || doc.id) }))
     if (directory.empty) stores.push(...mobileAssignedStores(principal.member).filter((store) => canAccessMobileStore(principal, store.id)))

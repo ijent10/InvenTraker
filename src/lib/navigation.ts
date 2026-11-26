@@ -1,6 +1,5 @@
 import {
   BarChart3,
-  BrainCircuit,
   Building2,
   ClipboardCheck,
   FolderOpen,
@@ -32,7 +31,6 @@ export const navigation: NavigationItem[] = [
   { href: "/orders", label: "Orders", icon: ShoppingCart, permission: "orders.view" },
   { href: "/health-checks", label: "Health Checks", icon: ClipboardCheck, permission: "health.view" },
   { href: "/files", label: "Files", icon: FolderOpen, permission: "files.view" },
-  { href: "/ai", label: "Assistant", icon: BrainCircuit, permission: "ai.use" },
   { href: "/insights", label: "Insights", icon: BarChart3, permission: "insights.view" },
   { href: "/history", label: "History", icon: History, permission: "history.view" },
   { href: "/employees", label: "Employees", icon: Users, permission: "employees.view" },

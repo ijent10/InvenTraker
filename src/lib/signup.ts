@@ -33,7 +33,7 @@ export type SignupPlanRecommendation = {
 export const signupPlans: Record<SignupPlanId, { name: string; summary: string }> = {
   starter: {
     name: "Builder",
-    summary: "1 store and 5 employees per store included. Inventory operations; no Assistant, branding, health checks or files."
+    summary: "1 store and 5 employees per store included. Inventory operations; no branding, health checks or files."
   },
   growth: {
     name: "Basic",
@@ -41,7 +41,7 @@ export const signupPlans: Record<SignupPlanId, { name: string; summary: string }
   },
   scale: {
     name: "Pro",
-    summary: "5 stores and 30 employees per store included, with Assistant, brand customization, health checks and files."
+    summary: "5 stores and 30 employees per store included, with brand customization, health checks and files."
   }
 }
 

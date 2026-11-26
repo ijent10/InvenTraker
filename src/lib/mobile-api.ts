@@ -1,3 +1,4 @@
+import { ASSISTANT_ENABLED } from "@/lib/features"
 import type { DocumentData, Firestore } from "firebase-admin/firestore"
 import { EngineError } from "@/lib/engines/contracts"
 
@@ -144,7 +145,7 @@ export function canUseMobileWorkShortcut(principal: MobilePrincipal, shortcut: M
     case "work":
       return capabilities.canViewInventory || capabilities.canUpdateInventory || capabilities.canViewOrders || capabilities.canViewHealthChecks || capabilities.canViewInsights
     case "assistant":
-      return true
+      return ASSISTANT_ENABLED
     case "inventory":
       return capabilities.canViewInventory
     case "spotCheck":

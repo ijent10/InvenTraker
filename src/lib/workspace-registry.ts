@@ -1,3 +1,4 @@
+import { isWorkspaceWidgetEnabled } from "./features.ts"
 import { widgetDefinitionSchema, type DashboardLayout, type DeviceClass, type WidgetDefinition, type WidgetInstance } from "./workspace-contracts.ts"
 import { adaptWidgets, validateWorkspaceLayout } from "./workspace-grid.ts"
 
@@ -10,7 +11,7 @@ export function createWidgetRegistry(definitions: WidgetDefinition[]) {
   }
   return {
     get: (id: string) => registry.get(id),
-    permitted: (can: (permission: string) => boolean) => [...registry.values()].filter((definition) => definition.permissions.every(can)),
+    permitted: (can: (permission: string) => boolean) => [...registry.values()].filter((definition) => isWorkspaceWidgetEnabled(definition.id) && definition.permissions.every(can)),
     validate(layout: DashboardLayout) {
       validateWorkspaceLayout(layout)
       for (const widget of layout.widgets) {

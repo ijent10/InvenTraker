@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, GripVertical, Plus, RotateCcw, Trash2 } from "lucid
 
 import { Button, Panel, StatusPill } from "@/components/ui"
 import { readCloudWorkspacePreferences, writeCloudWorkspacePreferences } from "@/lib/cloud-preferences"
-import { dashboardWidgets } from "@/lib/demo-data"
+import { dashboardWidgets } from "@/lib/dashboard-widgets"
 import { defaultDashboardWidgetIds, normalizeDashboardWidgetIds, readDashboardWidgetIds, storeDashboardWidgetIds } from "@/lib/dashboard-layout"
 
 function moveItem(ids: string[], fromIndex: number, toIndex: number) {

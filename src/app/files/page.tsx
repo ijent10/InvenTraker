@@ -20,7 +20,7 @@ export default async function FilesPage({
     <>
       <PageHeader
         title="Files"
-        description="Approved company files, policies, SOPs, vendor sheets, guides, and document sources for the assistant."
+        description="Approved company files, policies, SOPs, vendor sheets, guides, and reference documents."
         actions={
           canUpload ? (
             <StatusPill tone="green">

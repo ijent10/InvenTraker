@@ -12,6 +12,8 @@ import {
   readStoredAppTheme,
   storeSavedAppThemes,
   type AppTheme,
+  readAppearanceMode,
+  storeAppearanceMode,
   type ThemeMode
 } from "@/lib/theme"
 
@@ -36,10 +38,6 @@ type ThemePreset = Partial<Omit<AppTheme, "mode">> & {
 
 type ThemeCard = ThemePreset & {
   source: "Preset" | "Saved"
-}
-
-function safeMode(mode: string): ThemeMode {
-  return mode === "Light" || mode === "Dark" || mode === "System" ? mode : "Dark"
 }
 
 function savedThemeToPreset(theme: AppTheme): ThemeCard {
@@ -81,7 +79,7 @@ function presetToTheme(preset: ThemePreset, currentTheme: AppTheme): AppTheme {
     muted: preset.muted,
     subtle: preset.subtle,
     buttonText: preset.buttonText,
-    mode: safeMode(preset.mode),
+    mode: "System",
     dense: currentTheme.dense
   }
 }
@@ -93,11 +91,13 @@ export function ThemePresetGrid({
   presets: ThemePreset[]
   defaultThemeName: string
 }) {
+  const [appearance, setAppearance] = useState<ThemeMode>("System")
   const [selectedTheme, setSelectedTheme] = useState(defaultThemeName)
   const [savedThemeCards, setSavedThemeCards] = useState<ThemeCard[]>([])
 
   useEffect(() => {
     function syncThemeSelection() {
+      setAppearance(readAppearanceMode())
       const storedTheme = readStoredAppTheme()
       if (storedTheme.name) setSelectedTheme(storedTheme.name)
       setSavedThemeCards(readSavedAppThemes().map(savedThemeToPreset))
@@ -138,6 +138,15 @@ export function ThemePresetGrid({
 
   return (
     <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+      <fieldset className="col-span-full flex flex-wrap items-center gap-3 rounded-md border border-[var(--app-border)] p-4">
+        <legend className="px-1 font-semibold">Appearance</legend>
+        {(["System", "Light", "Dark"] as const).map((mode) => (
+          <label key={mode} className="flex min-h-11 cursor-pointer items-center gap-2">
+            <input type="radio" name="appearance" checked={appearance === mode} onChange={() => { setAppearance(mode); storeAppearanceMode(mode) }} />
+            {mode}
+          </label>
+        ))}
+      </fieldset>
       {allThemes.map((theme) => {
         const selected = selectedTheme === theme.name
 
@@ -155,7 +164,6 @@ export function ThemePresetGrid({
                 <p className="font-semibold text-[var(--app-text)]">{theme.name}</p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <StatusPill tone={theme.source === "Saved" ? "green" : "blue"}>{theme.source}</StatusPill>
-                  <StatusPill>{theme.mode}</StatusPill>
                 </div>
               </div>
               <span

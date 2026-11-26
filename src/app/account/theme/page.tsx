@@ -33,7 +33,7 @@ export default async function ThemePage() {
               <Palette className="h-5 w-5 text-[var(--app-accent)]" />
               Named themes
             </h2>
-            <p className="app-tip mt-1 text-sm leading-6 text-[var(--app-muted)]">Theme presets can be light or dark. Builder-created themes use light/base colors and generate dark automatically.</p>
+            <p className="app-tip mt-1 text-sm leading-6 text-[var(--app-muted)]">Choose your colors here and set Light, Dark, or System appearance independently.</p>
           </div>
           <StatusPill tone="blue">Personal</StatusPill>
         </div>

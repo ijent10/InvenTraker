@@ -38,7 +38,7 @@ export const defaultAppTheme: AppTheme = {
   muted: "#94a3b8",
   subtle: "#64748b",
   buttonText: "#ffffff",
-  mode: "Dark",
+  mode: "System",
   dense: false
 }
 
@@ -79,52 +79,61 @@ export function mixHex(hex: string, target: string, amount: number) {
   return `#${mixed.map((part) => part.toString(16).padStart(2, "0")).join("")}`
 }
 
-export function contrastTextFor(hex: string) {
-  const normalized = normalizeHex(hex, defaultAppTheme.accent).replace("#", "")
-  const r = Number.parseInt(normalized.slice(0, 2), 16)
-  const g = Number.parseInt(normalized.slice(2, 4), 16)
-  const b = Number.parseInt(normalized.slice(4, 6), 16)
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255
-  return luminance > 0.58 ? "#0f172a" : "#ffffff"
+export function colorContrast(first: string, second: string) {
+  const luminance = (hex: string) => {
+    const value = normalizeHex(hex, "#000000").slice(1)
+    const channels = [0, 2, 4].map((offset) => {
+      const channel = Number.parseInt(value.slice(offset, offset + 2), 16) / 255
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+    })
+    return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722
+  }
+  const a = luminance(first), b = luminance(second)
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
 }
 
-export function deriveThemePalette(theme: AppTheme, mode: ThemeMode = theme.mode === "System" ? "Dark" : theme.mode): AppTheme {
-  const accent = normalizeHex(theme.accent, defaultAppTheme.accent)
-  const secondary = normalizeHex(theme.secondary, defaultAppTheme.secondary)
+export function contrastTextFor(hex: string) {
+  return colorContrast(hex, "#ffffff") >= colorContrast(hex, "#000000") ? "#ffffff" : "#000000"
+}
 
-  if (mode === "Light") {
-    return {
-      ...theme,
-      mode,
-      background: mixHex(accent, "#ffffff", 0.94),
-      backgroundSoft: mixHex(secondary, "#ffffff", 0.86),
-      panel: "#ffffff",
-      panelStrong: mixHex(accent, "#ffffff", 0.98),
-      controlBg: "#ffffff",
-      controlHover: mixHex(accent, "#ffffff", 0.9),
-      controlBorder: mixHex(accent, "#cbd5e1", 0.68),
-      text: "#0f172a",
-      muted: "#475569",
-      subtle: "#64748b",
-      buttonText: contrastTextFor(accent)
+// Match the native palette: saved colors describe a theme, appearance belongs to the device.
+export function deriveThemePalette(theme: AppTheme, mode: ThemeMode = "Light"): AppTheme {
+  const dark = mode === "Dark"
+  const tone = normalizeHex(theme.background ?? theme.accent, defaultAppTheme.accent)
+  const background = mixHex(tone, dark ? "#080b12" : "#ffffff", dark ? 0.88 : 0.96)
+  const panel = mixHex(tone, dark ? "#151d2b" : "#ffffff", dark ? 0.9 : 0.99)
+  const panelStrong = mixHex(tone, dark ? "#202b3b" : "#ffffff", dark ? 0.88 : 0.98)
+  const accessible = (source: string) => {
+    const target = dark ? "#ffffff" : "#000000"
+    for (let step = 0; step <= 40; step++) {
+      const color = mixHex(source, target, step / 40)
+      if ([background, panel, panelStrong].every((surface) => colorContrast(color, surface) >= (theme.name === "High contrast" ? 7 : 4.5))) return color
     }
+    return target
   }
-
+  const accent = accessible(normalizeHex(theme.accent, defaultAppTheme.accent))
   return {
-    ...theme,
-    mode,
-    background: darken(accent, 0.91),
-    backgroundSoft: darken(secondary, 0.78),
-    panel: darken(accent, 0.8),
-    panelStrong: darken(accent, 0.72),
-    controlBg: darken(accent, 0.87),
-    controlHover: darken(secondary, 0.72),
-    controlBorder: mixHex(accent, "#ffffff", 0.22),
-    text: "#f8fafc",
-    muted: mixHex(secondary, "#ffffff", 0.58),
-    subtle: mixHex(accent, "#ffffff", 0.42),
-    buttonText: contrastTextFor(accent)
+    ...theme, mode, accent, secondary: accessible(normalizeHex(theme.secondary, defaultAppTheme.secondary)),
+    background, panel, panelStrong,
+    backgroundSoft: mixHex(tone, dark ? "#121b29" : "#f1f5f9", 0.9),
+    controlBg: panel,
+    controlHover: mixHex(accent, dark ? "#243147" : "#ffffff", 0.9),
+    controlBorder: mixHex(accent, dark ? "#65748b" : "#b6c2d2", 0.75),
+    text: dark ? "#f8fafc" : "#111827", muted: dark ? "#c0cad9" : "#475569",
+    subtle: dark ? "#a8b6ca" : "#526077", buttonText: contrastTextFor(accent)
   }
+}
+
+export const APP_APPEARANCE_STORAGE_KEY = "inventraker.appearance.v1"
+export function readAppearanceMode(): ThemeMode {
+  if (typeof window === "undefined") return "System"
+  const value = window.localStorage.getItem(APP_APPEARANCE_STORAGE_KEY)
+  return value === "Light" || value === "Dark" ? value : "System"
+}
+export function storeAppearanceMode(mode: ThemeMode) {
+  window.localStorage.setItem(APP_APPEARANCE_STORAGE_KEY, mode)
+  applyAppTheme(readStoredAppTheme())
+  window.dispatchEvent(new CustomEvent(APP_THEME_EVENT))
 }
 
 function resolveMode(mode: ThemeMode) {
@@ -204,11 +213,11 @@ export function saveNamedAppTheme(theme: AppTheme) {
 export function applyAppTheme(theme: AppTheme) {
   if (typeof document === "undefined") return
 
-  const safeTheme = coerceTheme(theme)
-  const mode = resolveMode(safeTheme.mode)
+  const mode = resolveMode(readAppearanceMode())
+  const safeTheme = deriveThemePalette(coerceTheme(theme), mode)
   const root = document.documentElement
-  const accent = mode === "Dark" ? darken(safeTheme.accent, 0.08) : safeTheme.accent
-  const accentStrong = mode === "Dark" ? darken(safeTheme.accent, 0.26) : darken(safeTheme.accent, 0.12)
+  const accent = safeTheme.accent
+  const accentStrong = mixHex(accent, safeTheme.buttonText === "#ffffff" ? "#000000" : "#ffffff", 0.12)
   const soft = hexToSoft(safeTheme.accent, mode === "Dark" ? 0.22 : 0.14)
 
   root.style.setProperty("--app-accent", accent)
@@ -248,7 +257,7 @@ export function applyAppTheme(theme: AppTheme) {
     root.dataset.themeMode = "dark"
   }
 
-  root.dataset.themePreference = safeTheme.mode.toLowerCase()
+  root.dataset.themePreference = readAppearanceMode().toLowerCase()
   root.dataset.density = safeTheme.dense ? "compact" : "comfortable"
 }
 

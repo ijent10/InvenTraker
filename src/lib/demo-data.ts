@@ -946,7 +946,7 @@ export const organizationBranding: OrganizationBranding = {
 export const personalThemePresets = [
   {
     name: "Blue steel",
-    mode: "Dark",
+    mode: "System",
     accent: "#2563eb",
     secondary: "#14b8a6",
     background: "#020617",
@@ -960,11 +960,11 @@ export const personalThemePresets = [
     muted: "#94a3b8",
     subtle: "#64748b",
     buttonText: "#ffffff",
-    detail: "Current dark operating theme with blue actions and slate surfaces."
+    detail: "Blue actions with calm slate tones."
   },
   {
     name: "Fresh green",
-    mode: "Light",
+    mode: "System",
     accent: "#16a34a",
     secondary: "#0f766e",
     background: "#f0fdf4",
@@ -978,11 +978,11 @@ export const personalThemePresets = [
     muted: "#166534",
     subtle: "#4d7c0f",
     buttonText: "#ffffff",
-    detail: "Light mode with fresh green action color and clean work surfaces."
+    detail: "Fresh green actions with clean work surfaces."
   },
   {
     name: "High contrast",
-    mode: "Dark",
+    mode: "System",
     accent: "#f59e0b",
     secondary: "#22c55e",
     background: "#020617",
@@ -996,11 +996,11 @@ export const personalThemePresets = [
     muted: "#fde68a",
     subtle: "#fbbf24",
     buttonText: "#111827",
-    detail: "Darker surfaces and stronger contrast for fast scanning."
+    detail: "Strong amber and green accents for fast scanning."
   },
   {
     name: "Pride",
-    mode: "Dark",
+    mode: "System",
     accent: "#ef4444",
     secondary: "#a855f7",
     background: "#101022",
@@ -1014,11 +1014,11 @@ export const personalThemePresets = [
     muted: "#fbcfe8",
     subtle: "#fde68a",
     buttonText: "#ffffff",
-    detail: "A vivid rainbow-inspired theme with warm action colors and purple night surfaces."
+    detail: "A vivid rainbow-inspired theme with warm action colors and purple tones."
   },
   {
     name: "Valentines",
-    mode: "Light",
+    mode: "System",
     accent: "#e11d48",
     secondary: "#db2777",
     background: "#fff1f2",
@@ -1036,7 +1036,7 @@ export const personalThemePresets = [
   },
   {
     name: "Christmas",
-    mode: "Dark",
+    mode: "System",
     accent: "#dc2626",
     secondary: "#22c55e",
     background: "#07130d",
@@ -1054,7 +1054,7 @@ export const personalThemePresets = [
   },
   {
     name: "Halloween",
-    mode: "Dark",
+    mode: "System",
     accent: "#f97316",
     secondary: "#a855f7",
     background: "#120817",
@@ -1072,7 +1072,7 @@ export const personalThemePresets = [
   },
   {
     name: "Northern lights",
-    mode: "Dark",
+    mode: "System",
     accent: "#22d3ee",
     secondary: "#a78bfa",
     background: "#031525",
@@ -1090,7 +1090,7 @@ export const personalThemePresets = [
   },
   {
     name: "Cosmo and Wanda",
-    mode: "Dark",
+    mode: "System",
     accent: "#ff4fd8",
     secondary: "#43ff64",
     background: "#15051d",

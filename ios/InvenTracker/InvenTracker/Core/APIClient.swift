@@ -24,6 +24,8 @@ actor APIClient {
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
     private var activeSession: FirebaseSession?
+    private var authenticationGeneration = UUID()
+    private var refreshTask: (id: UUID, task: Task<FirebaseSession, Error>)?
     private var pendingOperationIds: [String: String]
     private static let pendingOperationDefaultsKey = "inventracker.pending-stock-operations"
 
@@ -63,6 +65,10 @@ actor APIClient {
     }
 
     func signIn(email: String, password: String) async throws -> FirebaseSession {
+        authenticationGeneration = UUID()
+        let generation = authenticationGeneration
+        refreshTask?.task.cancel()
+        refreshTask = nil
         guard !AppConfig.firebaseAPIKey.isEmpty else {
             throw APIClientError.configuration("The Firebase API key is missing from the app build settings.")
         }
@@ -72,6 +78,8 @@ actor APIClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try encoder.encode(FirebaseSignInRequest(email: email, password: password, returnSecureToken: true))
         let (data, response) = try await URLSession.shared.data(for: request)
+        guard authenticationGeneration == generation else { throw CancellationError() }
+        try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw APIClientError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -92,6 +100,9 @@ actor APIClient {
     }
 
     func signOut() {
+        authenticationGeneration = UUID()
+        refreshTask?.task.cancel()
+        refreshTask = nil
         activeSession = nil
         credentials.clear()
     }
@@ -182,12 +193,13 @@ actor APIClient {
         return envelope.data
     }
 
-    func transitionOrder(id: String, storeId: String, action: String, reason: String? = nil, sentMethod: String? = nil) async throws {
+    func transitionOrder(id: String, storeId: String, action: String, reason: String? = nil, sentMethod: String? = nil) async throws -> OrderTransitionResult {
         let payload = OrderTransitionPayload(orderId: id, storeId: storeId, action: action, reason: reason, sentMethod: sentMethod)
         let key = try operationKey(kind: "order-\(action)", payload: payload)
         let body = OrderTransitionRequest(operationId: operationId(for: key), storeId: storeId, action: action, reason: reason, sentMethod: sentMethod)
-        let _: APIEnvelope<EmptyResponse> = try await send(path: "/api/mobile/v1/orders/\(id)/transition", method: "POST", body: body)
+        let response: APIEnvelope<OrderTransitionResult> = try await send(path: "/api/mobile/v1/orders/\(id)/transition", method: "POST", body: body)
         completeOperation(key)
+        return response.data
     }
 
     func recommendOrder(storeId: String, vendorId: String) async throws -> MobileOrderRecommendation {
@@ -275,11 +287,15 @@ actor APIClient {
     }
 
     private func send<Response: Decodable, Body: Encodable>(path: String, method: String, body: Body?, orgId: String? = nil) async throws -> Response {
+        let generation = authenticationGeneration
         var session = try await validSession()
+        guard authenticationGeneration == generation else { throw CancellationError() }
         do {
             return try await perform(path: path, method: method, body: body, token: session.idToken, orgId: orgId)
         } catch let error as APIClientError where error.code == "invalid_session" || error.code == "unauthenticated" {
+            guard authenticationGeneration == generation else { throw CancellationError() }
             session = try await refresh(session)
+            guard authenticationGeneration == generation else { throw CancellationError() }
             return try await perform(path: path, method: method, body: body, token: session.idToken, orgId: orgId)
         }
     }
@@ -324,17 +340,40 @@ actor APIClient {
     }
 
     private func refresh(_ session: FirebaseSession) async throws -> FirebaseSession {
+        guard activeSession?.localId == session.localId else { throw CancellationError() }
+        if let refreshTask { return try await refreshTask.task.value }
+        // Requests can fail with an old token after another request refreshed it.
+        if let current = activeSession, current.idToken != session.idToken, current.expiresAt.timeIntervalSinceNow >= 90 {
+            return current
+        }
+        let generation = authenticationGeneration
+        let id = UUID()
+        let task = Task { try await self.refreshToken(session, generation: generation) }
+        refreshTask = (id, task)
+        defer { if refreshTask?.id == id { refreshTask = nil } }
+        return try await task.value
+    }
+
+    private func refreshToken(_ session: FirebaseSession, generation: UUID) async throws -> FirebaseSession {
         let endpoint = URL(string: "https://securetoken.googleapis.com/v1/token?key=\(AppConfig.firebaseAPIKey)")!
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        let refreshValue = session.refreshToken.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? session.refreshToken
-        request.httpBody = "grant_type=refresh_token&refresh_token=\(refreshValue)".data(using: .utf8)
+        var form = URLComponents()
+        form.queryItems = [URLQueryItem(name: "grant_type", value: "refresh_token"), URLQueryItem(name: "refresh_token", value: session.refreshToken)]
+        request.httpBody = form.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            activeSession = nil
-            credentials.clear()
-            throw APIClientError.server("invalid_session", "Your session expired. Sign in again.")
+        guard authenticationGeneration == generation else { throw CancellationError() }
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw APIClientError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            // Connectivity and server errors must not erase a valid stored login.
+            if [400, 401, 403].contains(http.statusCode) {
+                activeSession = nil
+                credentials.clear()
+                throw APIClientError.server("invalid_session", "Your session expired. Sign in again.")
+            }
+            throw APIClientError.server("refresh_unavailable", "Couldn’t refresh your login. Try again when connected.")
         }
         let result = try decoder.decode(FirebaseRefreshResponse.self, from: data)
         let refreshed = FirebaseSession(
@@ -350,8 +389,24 @@ actor APIClient {
     }
 
     private func operationKey<Payload: Encodable>(kind: String, payload: Payload) throws -> String {
-        let digest = SHA256.hash(data: try encoder.encode(payload))
-        return "\(activeSession?.localId ?? "unknown-user"):\(kind):\(digest.map { String(format: "%02x", $0) }.joined())"
+        guard legacyUnconfirmedOperationCount() == 0 else {
+            throw APIClientError.server("unconfirmed_legacy_changes", "A previous version left unconfirmed changes on this iPhone. Review activity history from Account before saving another stock change.")
+        }
+        let canonical = JSONEncoder()
+        canonical.outputFormatting = [.sortedKeys]
+        let digest = SHA256.hash(data: try canonical.encode(payload))
+        return "v2:\(activeSession?.localId ?? "unknown-user"):\(kind):\(digest.map { String(format: "%02x", $0) }.joined())"
+    }
+
+    func legacyUnconfirmedOperationCount() -> Int {
+        guard let uid = activeSession?.localId else { return 0 }
+        return pendingOperationIds.keys.filter { $0.hasPrefix(uid + ":") }.count
+    }
+
+    func clearReviewedLegacyOperations() {
+        guard let uid = activeSession?.localId else { return }
+        pendingOperationIds = pendingOperationIds.filter { !$0.key.hasPrefix(uid + ":") }
+        persistPendingOperations()
     }
 
     private func operationId(for key: String) -> String {

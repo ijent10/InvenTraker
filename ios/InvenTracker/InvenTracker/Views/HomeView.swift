@@ -6,6 +6,7 @@ struct HomeView: View {
     @Binding var selectedTab: WorkspaceView.Tab
     let openWorkModule: (WorkShortcut) -> Void
     @Binding var customizingHome: Bool
+    let isDashboardVisible: Bool
     @State private var standardHome = !AppConfig.workspaceLayoutV2Enabled
     @State private var showNotifications = false
     @State private var showStores = false
@@ -23,7 +24,7 @@ struct HomeView: View {
                     dueChecks
                     if AppConfig.workspaceLayoutV2Enabled { Button("Try customizable home") { standardHome = false } }
                 } else if let identity = workspace?.session {
-                    NativeWorkspaceView(api: session.api, uid: identity.uid, orgId: identity.orgId, storeId: session.selectedStoreId, device: workspaceDevice, editing: $customizingHome, openModule: openWorkModule, useStandardHome: { standardHome = true })
+                    NativeWorkspaceView(api: session.api, uid: identity.uid, orgId: identity.orgId, storeId: session.selectedStoreId, device: workspaceDevice, isDashboardVisible: isDashboardVisible && !showNotifications, editing: $customizingHome, openModule: openWorkModule, useStandardHome: { standardHome = true })
                         .id([identity.uid, identity.orgId, workspaceDevice.rawValue])
                 }
             }
@@ -31,6 +32,7 @@ struct HomeView: View {
             .padding(.bottom, 20)
         }
         .background(session.theme.backgroundColor)
+        .tourTarget(.home)
         .refreshable { await session.loadWorkspace(storeId: session.selectedStoreId, quiet: true) }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {

@@ -9,7 +9,9 @@ struct OrdersView: View {
                 ContentUnavailableView("No orders", systemImage: "cart", description: Text("Order drafts created on the website will appear here."))
             } else {
                 List(session.orders) { order in
-                    NavigationLink(value: order) {
+                    NavigationLink {
+                        OrderDetailView(orderID: order.id)
+                    } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             HStack {
                                 Text(order.vendor).font(.body.weight(.semibold))
@@ -30,20 +32,34 @@ struct OrdersView: View {
             }
         }
         .navigationTitle("Orders")
-        .navigationDestination(for: OrderDraft.self) { OrderDetailView(order: $0) }
         .refreshable { await session.loadWorkspace(storeId: session.selectedStoreId, quiet: true) }
     }
 }
 
 private struct OrderDetailView: View {
     @EnvironmentObject private var session: AppSession
-    let order: OrderDraft
+    let orderID: String
+
+    private var order: OrderDraft? { session.orders.first { $0.id == orderID } }
     @State private var confirmSubmit = false
     @State private var approvalReason = ""
     @State private var recommendation: MobileOrderRecommendation?
     @State private var error = ""
 
     var body: some View {
+        Group {
+            if let order {
+                orderDetails(order)
+            } else {
+                ContentUnavailableView(
+                    "Order unavailable", systemImage: "cart",
+                    description: Text("This order is no longer in the current store. Pull to refresh the order list.")
+                )
+            }
+        }
+    }
+
+    private func orderDetails(_ order: OrderDraft) -> some View {
         List {
             Section("Order") {
                 LabeledContent("Status", value: order.status)
@@ -95,7 +111,7 @@ private struct OrderDetailView: View {
                         TextField("Below-minimum approval reason", text: $approvalReason, axis: .vertical)
                     }
                     Button("Approve order") { approve() }
-                        .disabled(order.minimumGapAmount > 0 && approvalReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(session.isWorking || (order.minimumGapAmount > 0 && approvalReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }
             }
             if session.canSubmitOrders && order.status == "Approved" {
@@ -110,14 +126,15 @@ private struct OrderDetailView: View {
         }
         .navigationTitle(order.vendor)
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Submit this order?", isPresented: $confirmSubmit, titleVisibility: .visible) {
-            Button("Submit order") { submit() }
+        .confirmationDialog("Record this order as submitted?", isPresented: $confirmSubmit, titleVisibility: .visible) {
+            Button("Record submission") { submit() }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("The website will validate the vendor catalog and minimum before submitting.") }
+        } message: { Text("Confirm you have already sent this order to the vendor. This records its submission in InvenTracker.") }
         .alert("Couldn’t submit order", isPresented: .constant(!error.isEmpty)) { Button("OK") { error = "" } } message: { Text(error) }
     }
 
     private func submit() {
+        guard let order, !session.isWorking else { return }
         Task {
             do { try await session.transitionOrder(order, action: "submit", sentMethod: "recorded") }
             catch { self.error = error.localizedDescription }
@@ -125,6 +142,7 @@ private struct OrderDetailView: View {
     }
 
     private func approve() {
+        guard let order, !session.isWorking else { return }
         Task {
             do { try await session.transitionOrder(order, action: "approve", reason: approvalReason.isEmpty ? nil : approvalReason) }
             catch { self.error = error.localizedDescription }
@@ -132,6 +150,7 @@ private struct OrderDetailView: View {
     }
 
     private func reconcile() {
+        guard let order, !session.isWorking else { return }
         Task {
             do { try await session.transitionOrder(order, action: "reconcile") }
             catch { self.error = error.localizedDescription }
@@ -139,6 +158,7 @@ private struct OrderDetailView: View {
     }
 
     private func loadRecommendation() {
+        guard let order, !session.isWorking else { return }
         Task {
             do { recommendation = try await session.recommendOrder(order) }
             catch { self.error = error.localizedDescription }

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 @MainActor
@@ -19,9 +20,15 @@ final class AppSession: ObservableObject {
     @Published var toast: String?
     @Published var isWorking = false
     @Published var assistantChats: [AssistantChat] = []
-    let onDeviceAssistant = OnDeviceAssistant()
+    let onDeviceAssistant: OnDeviceAssistant
 
-    let api = APIClient()
+    let api: APIClient
+    private var authenticationGeneration = UUID()
+    private var workspaceRequestID = UUID()
+    private var workspaceLoadTask: Task<WorkspaceBootstrap, Error>?
+    private var lastWorkspaceLoadAt: Date?
+    private var activationRefreshInProgress = false
+    private(set) var sortedInventory: [InventoryItem] = []
     private let localPreferencesKey = "inventraker.mobile-preferences.v2"
 
     var inventory: [InventoryItem] { workspace?.inventory ?? [] }
@@ -37,7 +44,7 @@ final class AppSession: ObservableObject {
     var canSubmitOrders: Bool { capabilities.canSubmitOrders }
     var canViewHealthChecks: Bool { capabilities.canViewHealthChecks }
     var canViewInsights: Bool { capabilities.canViewInsights }
-    var hasWorkAccess: Bool { true }
+    var hasWorkAccess: Bool { !availableWorkShortcuts.isEmpty }
     var workShortcut: WorkShortcut {
         mobilePreferences.workShortcut != .work && canUseWorkShortcut(mobilePreferences.workShortcut)
             ? mobilePreferences.workShortcut
@@ -72,11 +79,17 @@ final class AppSession: ObservableObject {
     }
 
     init() {
+        let api = APIClient()
+        self.api = api
+        self.onDeviceAssistant = OnDeviceAssistant(api: api)
         Task { await restore() }
     }
 
     func restore() async {
-        guard await api.storedSession() != nil else {
+        let generation = authenticationGeneration
+        let stored = await api.storedSession()
+        guard authenticationGeneration == generation else { return }
+        guard stored != nil else {
             phase = .signedOut
             return
         }
@@ -84,45 +97,97 @@ final class AppSession: ObservableObject {
     }
 
     func signIn(email: String, password: String) async {
+        let generation = UUID()
+        authenticationGeneration = generation
+        invalidateWorkspaceLoad()
+        clearWorkspace()
         phase = .authenticating
         do {
             _ = try await api.signIn(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
+            guard authenticationGeneration == generation else { return }
             await loadWorkspace()
         } catch {
+            guard authenticationGeneration == generation else { return }
             phase = .signedOut
             toast = error.localizedDescription
         }
     }
 
     func loadWorkspace(storeId: String? = nil, quiet: Bool = false) async {
-        if !quiet { phase = .loadingWorkspace }
+        guard !quiet || phase == .ready else { return }
+        invalidateWorkspaceLoad()
+        let requestID = workspaceRequestID
+        let generation = authenticationGeneration
+        // A refresh of the current store keeps mounted screens and unfinished work.
+        let retainingWorkspace = workspace != nil && (storeId == nil || storeId == selectedStoreId)
+        if !retainingWorkspace { phase = .loadingWorkspace }
+        let task = Task { try await api.bootstrap(storeId: storeId) }
+        workspaceLoadTask = task
+        defer {
+            if workspaceRequestID == requestID { workspaceLoadTask = nil }
+        }
         do {
-            let data = try await api.bootstrap(storeId: storeId)
+            let data = try await task.value
+            guard workspaceRequestID == requestID, authenticationGeneration == generation, !Task.isCancelled else { return }
+            sortedInventory = data.inventory.sorted { $0.name < $1.name }
             workspace = data
             mobilePreferences = loadLocalPreferences() ?? data.preferences ?? MobilePreferences()
             selectedStoreId = data.selectedStoreId
+            lastWorkspaceLoadAt = Date()
             phase = .ready
-        } catch let error as APIClientError where error.code == "membership_required" || error.code == "store_access_denied" {
-            phase = .noAccess(error.localizedDescription)
-        } catch let error as APIClientError where error.code == "invalid_session" || error.code == "unauthenticated" {
-            await api.signOut()
-            phase = .signedOut
-            toast = error.localizedDescription
         } catch {
-            phase = .failed(error.localizedDescription)
+            guard workspaceRequestID == requestID, authenticationGeneration == generation, !Task.isCancelled else { return }
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+            let code = (error as? APIClientError)?.code
+            if ["invalid_session", "unauthenticated"].contains(code ?? "") {
+                await signOut()
+                toast = error.localizedDescription
+            } else if ["membership_required", "store_access_denied", "account_inactive", "account_suspended", "permission_denied"].contains(code ?? "") {
+                clearWorkspace()
+                phase = .noAccess(error.localizedDescription)
+            } else if retainingWorkspace {
+                toast = "Couldn’t refresh. Your current workspace and unfinished work are still here."
+            } else {
+                phase = .failed(error.localizedDescription)
+            }
         }
     }
 
+    func refreshWorkspaceOnActivation() async {
+        guard phase == .ready, !activationRefreshInProgress, workspaceLoadTask == nil else { return }
+        if let lastWorkspaceLoadAt, Date().timeIntervalSince(lastWorkspaceLoadAt) < 60 { return }
+        activationRefreshInProgress = true
+        defer { activationRefreshInProgress = false }
+        await loadWorkspace(storeId: selectedStoreId, quiet: true)
+    }
+
     func selectStore(_ id: String) async {
-        selectedStoreId = id
+        guard id != selectedStoreId else { return }
         await loadWorkspace(storeId: id)
     }
 
     func signOut() async {
+        authenticationGeneration = UUID()
+        invalidateWorkspaceLoad()
+        clearWorkspace()
+        phase = .signedOut
         await api.signOut()
+    }
+
+    private func invalidateWorkspaceLoad() {
+        workspaceRequestID = UUID()
+        workspaceLoadTask?.cancel()
+        workspaceLoadTask = nil
+    }
+
+    private func clearWorkspace() {
+        sortedInventory = []
         workspace = nil
         selectedStoreId = ""
-        phase = .signedOut
+        lastWorkspaceLoadAt = nil
+        assistantChats = []
+        onDeviceAssistant.reset()
+        mobilePreferences = MobilePreferences()
     }
 
     func submitSpotCheck(_ lines: [SpotCheckLine]) async throws {
@@ -148,8 +213,21 @@ final class AppSession: ObservableObject {
     }
 
     func transitionOrder(_ order: OrderDraft, action: String, reason: String? = nil, sentMethod: String? = nil) async throws {
+        let generation = authenticationGeneration
         try await perform("Order updated") {
-            try await api.transitionOrder(id: order.id, storeId: order.storeId, action: action, reason: reason, sentMethod: sentMethod)
+            let result = try await api.transitionOrder(id: order.id, storeId: order.storeId, action: action, reason: reason, sentMethod: sentMethod)
+            guard authenticationGeneration == generation, selectedStoreId == order.storeId,
+                  result.orderId == order.id, let current = workspace,
+                  let index = current.orders.firstIndex(where: { $0.id == result.orderId }) else { return }
+            var orders = current.orders
+            orders[index].status = result.status
+            workspace = WorkspaceBootstrap(
+                session: current.session, organization: current.organization, stores: current.stores,
+                selectedStoreId: current.selectedStoreId, dashboard: current.dashboard,
+                inventory: current.inventory, batches: current.batches, orders: orders,
+                healthChecks: current.healthChecks, notifications: current.notifications,
+                today: current.today, preferences: current.preferences, capabilities: current.capabilities
+            )
         }
     }
 
@@ -158,11 +236,22 @@ final class AppSession: ObservableObject {
     }
 
     func loadAssistantChats() async {
-        do { assistantChats = try await api.assistantChats() }
-        catch { toast = "Chat history could not sync" }
+        guard MobileFeatures.assistantEnabled else { return }
+        let generation = authenticationGeneration
+        do {
+            let chats = try await api.assistantChats()
+            guard authenticationGeneration == generation else { return }
+            assistantChats = chats
+        } catch {
+            if authenticationGeneration == generation { toast = "Chat history could not sync" }
+        }
     }
 
     func askAssistant(chatId: String?, text: String) async throws -> String {
+        guard MobileFeatures.assistantEnabled else {
+            throw APIClientError.server("feature_unavailable", "Assistant is currently unavailable.")
+        }
+        let generation = authenticationGeneration
         let timestamp = ISO8601DateFormatter().string(from: Date())
         let index = chatId.flatMap { id in assistantChats.firstIndex(where: { $0.id == id }) }
         var chat = index.map { assistantChats[$0] } ?? AssistantChat(id: UUID().uuidString.lowercased(), title: String(text.prefix(54)), createdAt: timestamp, updatedAt: timestamp, messages: [])
@@ -170,7 +259,9 @@ final class AppSession: ObservableObject {
         chat.updatedAt = timestamp
         if let index { assistantChats[index] = chat } else { assistantChats.insert(chat, at: 0) }
         try await api.saveAssistantChat(chat)
+        guard authenticationGeneration == generation else { throw CancellationError() }
         let answer = try await onDeviceAssistant.answer(question: text, history: Array(chat.messages.dropLast().suffix(8)))
+        guard authenticationGeneration == generation else { throw CancellationError() }
         let answeredAt = ISO8601DateFormatter().string(from: Date())
         chat.messages.append(AssistantMessage(id: UUID().uuidString.lowercased(), role: "assistant", text: answer, createdAt: answeredAt))
         chat.updatedAt = answeredAt
@@ -180,29 +271,37 @@ final class AppSession: ObservableObject {
     }
 
     func deleteAssistantChat(_ chat: AssistantChat) async {
+        guard MobileFeatures.assistantEnabled else { return }
         assistantChats.removeAll { $0.id == chat.id }
         try? await api.deleteAssistantChat(chat.id)
     }
 
     func readNotifications(_ ids: [String]) async {
         guard !ids.isEmpty else { return }
+        let generation = authenticationGeneration
         try? await api.markNotificationsRead(ids: ids)
+        guard authenticationGeneration == generation else { return }
         await loadWorkspace(storeId: selectedStoreId, quiet: true)
     }
 
     func updateWorkShortcut(_ shortcut: WorkShortcut) async {
         guard shortcut != .work, canUseWorkShortcut(shortcut), shortcut != mobilePreferences.workShortcut else { return }
+        let generation = authenticationGeneration
         mobilePreferences = MobilePreferences(workShortcut: shortcut, theme: mobilePreferences.theme, savedThemes: mobilePreferences.savedThemes)
         saveLocalPreferences()
         isWorking = true
         defer { isWorking = false }
         do {
-            mobilePreferences = try await api.updatePreferences(workShortcut: shortcut)
+            let preferences = try await api.updatePreferences(workShortcut: shortcut)
+            guard authenticationGeneration == generation else { return }
+            mobilePreferences = preferences
             saveLocalPreferences()
             toast = "Quick work now opens \(shortcut.title)"
         } catch let error as APIClientError where error.code == "mobile_preferences_unavailable" || error.code == "http_404" {
+            guard authenticationGeneration == generation else { return }
             toast = "Shortcut saved on this iPhone"
         } catch {
+            guard authenticationGeneration == generation else { return }
             toast = "Shortcut saved on this iPhone; account sync is unavailable"
         }
     }
@@ -212,7 +311,7 @@ final class AppSession: ObservableObject {
         case .work:
             hasWorkAccess
         case .assistant:
-            true
+            MobileFeatures.assistantEnabled
         case .inventory:
             canViewInventory
         case .spotCheck, .restock, .receiving, .waste, .transfer, .portion:
@@ -227,22 +326,28 @@ final class AppSession: ObservableObject {
     }
 
     func updateTheme(_ theme: MobileTheme) async {
+        let generation = authenticationGeneration
         mobilePreferences = MobilePreferences(workShortcut: workShortcut, theme: theme, savedThemes: mobilePreferences.savedThemes)
         saveLocalPreferences()
         isWorking = true
         defer { isWorking = false }
         do {
-            mobilePreferences = try await api.updatePreferences(theme: theme)
+            let preferences = try await api.updatePreferences(theme: theme)
+            guard authenticationGeneration == generation else { return }
+            mobilePreferences = preferences
             saveLocalPreferences()
             toast = "Theme applied across InvenTracker"
         } catch let error as APIClientError where error.code == "mobile_preferences_unavailable" || error.code == "http_404" {
+            guard authenticationGeneration == generation else { return }
             toast = "Theme applied on this iPhone"
         } catch {
+            guard authenticationGeneration == generation else { return }
             toast = "Theme applied on this iPhone; account sync is unavailable"
         }
     }
 
     func createTheme(_ theme: MobileTheme) async -> Bool {
+        let generation = authenticationGeneration
         let name = theme.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !name.isEmpty else {
             toast = "Give the new theme a name first."
@@ -260,14 +365,18 @@ final class AppSession: ObservableObject {
         isWorking = true
         defer { isWorking = false }
         do {
-            mobilePreferences = try await api.updatePreferences(theme: theme, savedThemes: nextSavedThemes)
+            let preferences = try await api.updatePreferences(theme: theme, savedThemes: nextSavedThemes)
+            guard authenticationGeneration == generation else { return false }
+            mobilePreferences = preferences
             saveLocalPreferences()
             toast = "\(name) saved across InvenTracker"
             return true
         } catch let error as APIClientError where error.code == "mobile_preferences_unavailable" || error.code == "http_404" {
+            guard authenticationGeneration == generation else { return false }
             toast = "\(name) saved on this iPhone"
             return true
         } catch {
+            guard authenticationGeneration == generation else { return false }
             toast = "\(name) saved on this iPhone; account sync is unavailable"
             return true
         }
@@ -298,11 +407,17 @@ final class AppSession: ObservableObject {
     }
 
     private func perform(_ confirmation: String, operation: () async throws -> Void) async throws {
+        guard !isWorking, phase == .ready else {
+            throw APIClientError.server("operation_in_progress", "Wait for the current task to finish.")
+        }
+        let generation = authenticationGeneration
+        let storeId = selectedStoreId
         isWorking = true
         defer { isWorking = false }
         try await operation()
+        guard authenticationGeneration == generation, selectedStoreId == storeId, phase == .ready else { return }
         toast = confirmation
-        await loadWorkspace(storeId: selectedStoreId, quiet: true)
+        await loadWorkspace(storeId: storeId, quiet: true)
     }
 
     private func loadLocalPreferences() -> MobilePreferences? {

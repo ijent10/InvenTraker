@@ -1,0 +1,16 @@
+{
+  "runId": "usda-branded-2026-10-29-17f1e52ea918",
+  "verifiedAt": "2026-12-07T03:52:13.697Z",
+  "sourceSha256": "17f1e52ea91854d8c6c266487597bf1dd6ce63441bfe27c9e61f64e2768440c7",
+  "sourceRows": 2010212,
+  "newCatalogProducts": 431330,
+  "preExistingCatalogProducts": 331,
+  "preExistingMatchesPreserved": 134,
+  "totalCatalogProducts": 431661,
+  "barcodeReviewRecords": 52175,
+  "processedUniqueBarcodeCandidates": 431465,
+  "invalidUniqueCandidates": 1,
+  "oversizedDocuments": 0,
+  "writeFailures": 0,
+  "selection": "Newest effective modified/available date, then FDC ID per valid normalized GTIN; source variants remain in the archive; create-only catalog writes."
+}

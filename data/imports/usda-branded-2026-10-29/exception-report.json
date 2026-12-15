@@ -1,0 +1,11 @@
+{
+  "runId": "usda-branded-2026-10-29-17f1e52ea918",
+  "status": "complete",
+  "counters": {
+    "created": 52175,
+    "existing": 0,
+    "processed": 52175
+  },
+  "databaseExceptionRecords": 52175,
+  "completedAt": "2026-12-07T03:47:08.413Z"
+}

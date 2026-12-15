@@ -28,9 +28,10 @@ struct AppEntryView: View {
                 ToastView(message: toast)
                     .padding(.top, 10)
                     .transition(.move(edge: .top).combined(with: .opacity))
-                    .task {
-                        try? await Task.sleep(for: .seconds(3))
-                        withAnimation { session.toast = nil }
+                    .task(id: toast) {
+                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                        guard session.toast == toast else { return }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { session.toast = nil }
                     }
             }
         }

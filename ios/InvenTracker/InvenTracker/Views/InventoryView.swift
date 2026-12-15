@@ -1,28 +1,37 @@
+import ImageIO
 import SwiftUI
 
 struct InventoryView: View {
     @EnvironmentObject private var session: AppSession
+    @Environment(\.guidedTour) private var guide
+    @Environment(\.openURL) private var openURL
     @State private var search = ""
     @State private var scanEntry = false
+    @State private var showAddItem = false
 
     private var filtered: [InventoryItem] {
-        guard !search.isEmpty else { return session.inventory.sorted { $0.name < $1.name } }
+        guard !search.isEmpty else { return session.sortedInventory }
         let query = search.lowercased()
-        return session.inventory.filter {
+        return session.sortedInventory.filter {
             [$0.name, $0.sku, $0.department, $0.category, $0.location].contains { $0.lowercased().contains(query) }
-        }.sorted { $0.name < $1.name }
+        }
     }
 
     var body: some View {
+        let visibleItems = filtered
         Group {
-            if filtered.isEmpty {
+            if visibleItems.isEmpty {
                 ContentUnavailableView("No inventory found", systemImage: "shippingbox", description: Text(search.isEmpty ? "This store has no inventory records yet." : "Try a different name or SKU."))
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
-                        ForEach(filtered) { item in
-                            NavigationLink(value: item) { InventoryRow(item: item) }
-                                .buttonStyle(.plain)
+                        ForEach(visibleItems) { item in
+                            NavigationLink {
+                                InventoryDetailView(item: item)
+                            } label: {
+                                InventoryRow(item: item)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -31,13 +40,27 @@ struct InventoryView: View {
                 .background(Color(uiColor: .systemGroupedBackground))
             }
         }
+        .tourTarget(.inventoryList)
         .navigationTitle("Inventory")
-        .navigationDestination(for: InventoryItem.self) { InventoryDetailView(item: $0) }
         .searchable(text: $search, prompt: "Name, SKU, department, or location")
         .toolbar {
+            if session.canUpdateInventory {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showAddItem = true } label: { Label("Add item", systemImage: "plus") }
+                        .tourTarget(.inventoryAdd, guide: guide)
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { scanEntry = true } label: { Image(systemName: "barcode.viewfinder") }
             }
+        }
+        .alert("Add a stock item", isPresented: $showAddItem) {
+            Button("Open Add stock item") {
+                openURL(AppConfig.baseURL.appendingPathComponent("inventory/new"))
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Sign in to the web portal if asked. Choose your store, enter the item details, and save. Then return to Inventory and pull down to refresh.")
         }
         .sheet(isPresented: $scanEntry) {
             ScanEntryView { code in
@@ -94,6 +117,7 @@ struct InventoryRow: View {
 struct InventoryDetailView: View {
     @EnvironmentObject private var session: AppSession
     let item: InventoryItem
+    var guideStep: GuideStep? = nil
     @State private var nutritionAmount = 0.25
     private var isVariableMeasure: Bool {
         item.variableMeasure?.isVariableMeasure == true || ["pounds", "ounces", "grams"].contains(item.unit.lowercased())
@@ -145,6 +169,7 @@ struct InventoryDetailView: View {
         return batches.filter { batch in parsedDate(batch.expirationDate).map { $0 >= today && $0 <= delivery.date } == true }.reduce(0) { $0 + $1.remainingQuantity }
     }
     var body: some View {
+        ScrollViewReader { scroll in
         List {
             Section {
                 VStack(spacing: 10) {
@@ -170,9 +195,13 @@ struct InventoryDetailView: View {
                     InventoryMetricBubble(title: "Reorder at", value: item.reorderPoint.formattedQuantity, unit: item.unit, color: .orange)
                 }
                 .padding(.vertical, 4)
+                .id(GuideTarget.itemStock)
+                .tourTarget(.itemStock)
             } header: { Text("Stock") }
             Section {
                 ItemInfoRow(icon: "barcode", title: "SKU", value: item.sku)
+                    .id(GuideTarget.itemDetails)
+                    .tourTarget(.itemDetails)
                 ItemInfoRow(icon: "square.grid.2x2", title: "Department", value: item.department)
                 ItemInfoRow(icon: "tag", title: "Category", value: item.category)
                 ItemInfoRow(icon: "mappin.and.ellipse", title: "Location", value: item.location)
@@ -280,33 +309,38 @@ struct InventoryDetailView: View {
             }
         }
         .navigationTitle(item.name)
+        .task(id: guideStep) {
+            guard guideStep == .itemStock || guideStep == .itemDetails else { return }
+            await Task.yield()
+            scroll.scrollTo(guideStep == .itemStock ? GuideTarget.itemStock : .itemDetails, anchor: .center)
+        }
         .navigationBarTitleDisplayMode(.inline)
+        }
     }
 }
 
 private struct ProductImage: View {
     @EnvironmentObject private var session: AppSession
+    @Environment(\.displayScale) private var displayScale
+    @State private var loaded: (request: ProductThumbnailRequest, image: UIImage)?
     let item: InventoryItem
     let size: CGFloat
 
     var body: some View {
+        let request = item.primaryImageURL.map {
+            ProductThumbnailRequest(url: $0, pixelSize: Int((size * displayScale).rounded(.up)))
+        }
         Group {
-            if let url = item.primaryImageURL {
-                AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFit().padding(size > 100 ? 10 : 4)
-                    case .failure:
-                        placeholder
-                    case .empty:
-                        ProgressView()
-                    @unknown default:
-                        placeholder
-                    }
-                }
+            if let request, let loaded, loaded.request == request {
+                Image(uiImage: loaded.image).resizable().scaledToFit().padding(size > 100 ? 10 : 4)
             } else {
                 placeholder
             }
+        }
+        .task(id: request) {
+            guard let request, loaded?.request != request else { return }
+            guard let image = try? await ProductThumbnails.shared.load(request), !Task.isCancelled else { return }
+            loaded = (request, image)
         }
         .frame(width: size, height: size)
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: size > 100 ? 18 : 11, style: .continuous))
@@ -318,6 +352,42 @@ private struct ProductImage: View {
         Image(systemName: item.status == "Low" ? "exclamationmark.triangle.fill" : "shippingbox.fill")
             .font(.system(size: size > 100 ? 54 : 20))
             .foregroundStyle(item.status == "Low" ? AppTheme.amber : session.theme.accentColor)
+    }
+}
+
+private struct ProductThumbnailRequest: Hashable, Sendable {
+    let url: URL
+    let pixelSize: Int
+}
+
+private actor ProductThumbnails {
+    static let shared = ProductThumbnails()
+    private let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 12 * 1024 * 1024
+        cache.countLimit = 120
+        return cache
+    }()
+
+    func load(_ request: ProductThumbnailRequest) async throws -> UIImage? {
+        let key = "\(request.pixelSize):\(request.url.absoluteString)" as NSString
+        if let image = cache.object(forKey: key) { return image }
+        let (data, response) = try await URLSession.shared.data(from: request.url)
+        try Task.checkCancellation()
+        if let image = cache.object(forKey: key) { return image }
+        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: request.pixelSize
+        ]
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let image = UIImage(cgImage: thumbnail)
+        cache.setObject(image, forKey: key, cost: thumbnail.bytesPerRow * thumbnail.height)
+        return image
     }
 }
 

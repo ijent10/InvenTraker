@@ -1,9 +1,61 @@
 import SwiftUI
 import UIKit
 
+struct StockQuantityInput: View {
+    let title: String
+    let unit: String
+    @Binding var value: Double
+    var minimum: Double = 0
+    var maximum: Double = 100_000
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private var valid: Bool { StockQuantityEntry.valid(value, minimum: minimum, maximum: maximum) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                Spacer()
+                TextField("0", text: $text)
+                    .focused($focused)
+                    .keyboardType(.decimalPad)
+                    .multilineTextAlignment(.trailing)
+                    .frame(minWidth: 90, maxWidth: 150)
+                    .accessibilityLabel("\(title), \(unit)")
+                    .accessibilityIdentifier("stock-quantity-\(title)")
+                Text(unit).foregroundStyle(.secondary)
+            }
+            if !valid {
+                Text("Enter \(minimum.formattedQuantity)–\(maximum.formattedQuantity) \(unit), with up to 3 decimal places.")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.danger)
+            }
+        }
+        .onAppear { syncText() }
+        .onChange(of: text) { _, next in value = StockQuantityEntry.parse(next) ?? .nan }
+        .onChange(of: value) { _, _ in
+            if value.isFinite, StockQuantityEntry.parse(text) != value { syncText() }
+        }
+        .toolbar {
+            if focused {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focused = false }
+                }
+            }
+        }
+    }
+
+    private func syncText() {
+        if value.isFinite { text = value.formatted(.number.grouping(.never).precision(.fractionLength(0...3))) }
+    }
+}
+
 struct ScanEntryView: View {
     @EnvironmentObject private var session: AppSession
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     let onSubmit: (String) -> Void
     @State private var code = ""
     @State private var isActive = false
@@ -75,9 +127,19 @@ struct ScanEntryView: View {
                 isActive = true
                 scanner.onCodeScanned = { submit($0) }
                 scanner.checkAuthorization()
-                scanner.startScanning()
+                if scenePhase == .active { scanner.startScanning() }
             }
-            .onChange(of: scanner.isAuthorized) { _, allowed in if allowed && isActive { scanner.startScanning() } }
+            .onChange(of: scanner.isAuthorized) { _, allowed in
+                if allowed && isActive && scenePhase == .active { scanner.startScanning() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active && isActive {
+                    scanner.checkAuthorization()
+                    scanner.startScanning()
+                } else {
+                    scanner.stopScanning()
+                }
+            }
             .onDisappear {
                 isActive = false
                 scanner.stopScanning()
@@ -89,7 +151,8 @@ struct ScanEntryView: View {
 
     private func submit(_ raw: String) {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
+        guard isActive, scenePhase == .active, !value.isEmpty else { return }
+        isActive = false
         scanner.stopScanning()
         onSubmit(value)
         dismiss()

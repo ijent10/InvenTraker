@@ -37,6 +37,7 @@ final class NativeWorkspaceStore: ObservableObject {
     private var storeId = ""
     private var refreshGeneration = UUID()
     private var loadedAt: Date?
+    private var loadedWidgetIDs: [String] = []
 
     init(api: any NativeWorkspaceAPI, uid: String, orgId: String, device: WorkspaceDevice) {
         self.api = api; self.uid = uid; self.orgId = orgId; self.device = device
@@ -47,6 +48,14 @@ final class NativeWorkspaceStore: ObservableObject {
     private func scoped(_ value: WorkspaceLayout) -> Bool {
         WorkspaceGeometry.valid(value) && value.userId == uid && value.organizationId == orgId && value.deviceClass == device
     }
+    private func enabledLayout(_ value: WorkspaceLayout) -> WorkspaceLayout {
+        var next = value
+        let widgets = value.widgets.filter { MobileFeatures.widgetEnabled(engineId: $0.engineId, definitionId: $0.widgetDefinitionId) }
+        if widgets.count != value.widgets.count {
+            next.widgets = WorkspaceGeometry.compact(widgets, device: value.deviceClass)
+        }
+        return next
+    }
     func load() async {
         guard !loading else { return }
         loading = true; message = ""
@@ -56,15 +65,18 @@ final class NativeWorkspaceStore: ObservableObject {
             async let layoutCall = api.workspaceLayout(device: device, orgId: orgId)
             let (catalog, remote) = try await (catalogCall, layoutCall)
             guard !Task.isCancelled, catalog.schemaVersion == "1", scoped(catalog.seedLayout), remote.layout.map(scoped) ?? true else { return }
-            definitions = catalog.definitions; seed = catalog.defaultLayout
-            layout = remote.layout ?? catalog.seedLayout; base = layout; revision = remote.layout?.revision ?? 0; baseRevision = revision
-            if let bytes = UserDefaults.standard.data(forKey: cacheKey), let draft = try? JSONDecoder().decode(NativeWorkspaceDraft.self, from: bytes), scoped(draft.layout), draft.expectedRevision >= 0 { recovery = draft }
+            definitions = catalog.definitions.filter { MobileFeatures.widgetEnabled(engineId: $0.engineId, definitionId: $0.id) }
+            seed = enabledLayout(catalog.defaultLayout)
+            layout = enabledLayout(remote.layout ?? catalog.seedLayout); base = layout; revision = remote.layout?.revision ?? 0; baseRevision = revision
+            if let bytes = UserDefaults.standard.data(forKey: cacheKey), let draft = try? JSONDecoder().decode(NativeWorkspaceDraft.self, from: bytes), scoped(draft.layout), draft.expectedRevision >= 0 {
+                recovery = NativeWorkspaceDraft(layout: enabledLayout(draft.layout), expectedRevision: draft.expectedRevision)
+            }
             if remote.layout == nil && recovery == nil, let initial = layout {
                 do {
                     let initialized = try await api.saveWorkspaceLayout(initial, expectedRevision: 0)
                     guard !Task.isCancelled else { return }
                     if let saved = initialized.layout ?? initialized.current, scoped(saved) {
-                        layout = saved; base = saved; revision = saved.revision; baseRevision = revision
+                        layout = enabledLayout(saved); base = layout; revision = saved.revision; baseRevision = revision
                     }
                 } catch { message = "Your home is ready on this device. Customize and choose Done to sync it when connected." }
             }
@@ -93,6 +105,7 @@ final class NativeWorkspaceStore: ObservableObject {
         update(next)
     }
     func add(_ definition: NativeWidgetDefinition) {
+        guard MobileFeatures.widgetEnabled(engineId: definition.engineId, definitionId: definition.id) else { return }
         guard var next = layout, next.widgets.count < 60 else { return }
         next.widgets.append(WorkspaceWidget(id: UUID().uuidString.lowercased(), engineId: definition.engineId, widgetDefinitionId: definition.id, gridX: 0, gridY: 0, gridWidth: 1, gridHeight: 1, size: definition.supportedSizes.contains(.medium) ? .medium : definition.supportedSizes[0], mode: .automatic, preferences: [:]))
         next.widgets = WorkspaceGeometry.pack(next.widgets, device: device); update(next)
@@ -127,7 +140,7 @@ final class NativeWorkspaceStore: ObservableObject {
             next.widgets[index].gridX += Int(dx.rounded()); next.widgets[index].gridY = min(500, max(0, next.widgets[index].gridY + Int(dy.rounded())))
         }
         next.widgets = WorkspaceGeometry.pack(next.widgets, device: device, active: id)
-        if scoped(next) { layout = next }
+        if next != layout, scoped(next) { layout = next }
     }
     func finishGesture() {
         guard let previous = gestureBase, var next = layout else { return }
@@ -142,10 +155,10 @@ final class NativeWorkspaceStore: ObservableObject {
             let result = try await api.saveWorkspaceLayout(proposed, expectedRevision: keepingLocal ? conflict?.revision ?? revision : revision)
             guard !Task.isCancelled else { return false }
             if result.status == "conflict", let current = result.current, scoped(current) {
-                conflict = current; message = "Another device changed this home. Choose which version to keep."; return false
+                conflict = enabledLayout(current); message = "Another device changed this home. Choose which version to keep."; return false
             }
             guard result.status == "saved", let saved = result.layout, scoped(saved) else { throw APIClientError.invalidResponse }
-            layout = saved; base = saved; revision = saved.revision; baseRevision = revision; history = []; conflict = nil; discardDraft(); message = "Home saved."
+            layout = enabledLayout(saved); base = layout; revision = saved.revision; baseRevision = revision; history = []; conflict = nil; discardDraft(); message = "Home saved."
             return true
         } catch { if !Task.isCancelled { message = "Saving failed. Your edits remain on this device. Reconnect and try Done again." }; return false }
     }
@@ -157,16 +170,27 @@ final class NativeWorkspaceStore: ObservableObject {
         if storeId != newStore { storeId = newStore; data = nil; loadedAt = nil; stale = false; refreshGeneration = UUID() }
         guard !newStore.isEmpty, let layout else { return }
         let generation = UUID(); refreshGeneration = generation
-        let ids = layout.widgets.compactMap { item in definitions.first { $0.id == item.widgetDefinitionId && $0.dataSource.hasPrefix("store-summary:") }?.id }
+        let summaryIDs = Set(definitions.filter { $0.dataSource.hasPrefix("store-summary:") }.map(\.id))
+        let ids = Set(layout.widgets.map(\.widgetDefinitionId)).intersection(summaryIDs).sorted()
+        guard !ids.isEmpty else {
+            data = nil
+            loadedAt = nil
+            loadedWidgetIDs = []
+            return
+        }
         do {
-            if !force, let loadedAt, Date().timeIntervalSince(loadedAt) < 60 {
-                let cursor = try? await api.workspaceInvalidation(storeId: newStore, orgId: orgId)
-                if let cursor, cursor.stockRevision == data?.stockRevision { return }
+            if !force, ids == loadedWidgetIDs, let loadedAt, Date().timeIntervalSince(loadedAt) < 60 {
+                let cursor = try await api.workspaceInvalidation(storeId: newStore, orgId: orgId)
+                guard !Task.isCancelled, refreshGeneration == generation else { return }
+                if cursor.stockRevision == data?.stockRevision {
+                    if stale { stale = false }
+                    return
+                }
             }
             guard !Task.isCancelled, refreshGeneration == generation else { return }
             let facts = try await api.workspaceWidgets(storeId: newStore, orgId: orgId, ids: ids)
             guard !Task.isCancelled, refreshGeneration == generation, facts.storeId == storeId else { return }
-            data = facts; loadedAt = Date(); stale = false
+            data = facts; loadedAt = Date(); loadedWidgetIDs = ids; stale = false
         } catch {
             guard !Task.isCancelled, refreshGeneration == generation else { return }
             if let apiError = error as? APIClientError, ["membership_required", "account_inactive", "account_suspended", "store_access_denied", "permission_denied", "unauthenticated", "invalid_session"].contains(apiError.code) { data = nil }

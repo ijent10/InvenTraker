@@ -69,27 +69,54 @@ enum IDS {
     static let separator = Color(uiColor: .separator)
 }
 
-extension MobileTheme {
-    var accentColor: Color { Color(hex: accent) }
-    var secondaryColor: Color { Color(hex: secondary) }
-    var backgroundColor: Color { background.map { Color(hex: $0) } ?? IDS.background }
-    var backgroundSoftColor: Color { backgroundSoft.map { Color(hex: $0) } ?? IDS.secondarySurface }
-    var panelColor: Color { panel.map { Color(hex: $0) } ?? IDS.surface }
-    var panelStrongColor: Color { (panelStrong ?? panel).map { Color(hex: $0) } ?? IDS.surface }
-    var controlBackgroundColor: Color { (controlBg ?? panel).map { Color(hex: $0) } ?? IDS.surface }
-    var controlHoverColor: Color { controlHover.map { Color(hex: $0) } ?? IDS.secondarySurface }
-    var controlBorderColor: Color { controlBorder.map { Color(hex: $0) } ?? IDS.separator }
-    var textColor: Color { text.map { Color(hex: $0) } ?? IDS.text }
-    var mutedColor: Color { muted.map { Color(hex: $0) } ?? IDS.secondaryText }
-    var subtleColor: Color { subtle.map { Color(hex: $0) } ?? IDS.tertiaryText }
-    var buttonTextColor: Color { Color(hex: buttonText ?? "#ffffff") }
+private final class ThemePalettePair: NSObject {
+    let light: MobileThemePalette
+    let dark: MobileThemePalette
+    init(_ theme: MobileTheme) { light = theme.palette(dark: false); dark = theme.palette(dark: true) }
+}
 
-    var preferredColorScheme: ColorScheme? {
-        switch mode {
-        case "Light": .light
-        case "Dark": .dark
-        default: nil
+private enum ThemePaletteCache {
+    static let values: NSCache<NSString, ThemePalettePair> = {
+        let cache = NSCache<NSString, ThemePalettePair>()
+        cache.countLimit = 32
+        return cache
+    }()
+}
+
+extension MobileTheme {
+    var paletteIdentity: String { "\(accent.lowercased())|\(secondary.lowercased())|\((background ?? accent).lowercased())|\(name == "High contrast")" }
+
+    private func adaptiveColor(_ role: KeyPath<MobileThemePalette, String>) -> Color {
+        let key = paletteIdentity as NSString
+        let pair: ThemePalettePair
+        if let cached = ThemePaletteCache.values.object(forKey: key) { pair = cached }
+        else { pair = ThemePalettePair(self); ThemePaletteCache.values.setObject(pair, forKey: key) }
+        func uiColor(_ hex: String) -> UIColor {
+            let values = MobileThemePalette.rgb(hex)
+            return UIColor(red: values[0] / 255, green: values[1] / 255, blue: values[2] / 255, alpha: 1)
         }
+        let light = uiColor(pair.light[keyPath: role]), dark = uiColor(pair.dark[keyPath: role])
+        return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? dark : light })
+    }
+
+    var accentColor: Color { adaptiveColor(\.accent) }
+    var secondaryColor: Color { adaptiveColor(\.secondary) }
+    var backgroundColor: Color { adaptiveColor(\.background) }
+    var backgroundSoftColor: Color { adaptiveColor(\.backgroundSoft) }
+    var panelColor: Color { adaptiveColor(\.panel) }
+    var panelStrongColor: Color { adaptiveColor(\.panelStrong) }
+    var controlBackgroundColor: Color { adaptiveColor(\.controlBackground) }
+    var controlHoverColor: Color { adaptiveColor(\.controlHover) }
+    var controlBorderColor: Color { adaptiveColor(\.border) }
+    var textColor: Color { adaptiveColor(\.text) }
+    var mutedColor: Color { adaptiveColor(\.muted) }
+    var subtleColor: Color { adaptiveColor(\.subtle) }
+    var buttonTextColor: Color { adaptiveColor(\.buttonText) }
+}
+
+extension MobileAppearance {
+    var colorScheme: ColorScheme? {
+        switch self { case .system: nil; case .light: .light; case .dark: .dark }
     }
 }
 

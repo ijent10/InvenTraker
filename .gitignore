@@ -40,3 +40,7 @@ inventracker-monorepo@1.0.0
 npm
 * 2
 * 2.*
+
+# USDA preparation databases and bulk import scratch data
+data/imports/usda-branded-*/prepared.sqlite*
+data/imports/usda-branded-*/write-errors.jsonl

@@ -15,6 +15,7 @@ private final class InvenTrackerAppCheckProviderFactory: NSObject, AppCheckProvi
 @main
 struct InvenTrackerApp: App {
     @StateObject private var session = AppSession()
+    @AppStorage(MobileAppearance.defaultsKey) private var appearance = MobileAppearance.system.rawValue
 
     init() {
         AppCheck.setAppCheckProviderFactory(InvenTrackerAppCheckProviderFactory())
@@ -27,9 +28,7 @@ struct InvenTrackerApp: App {
             AppEntryView()
                 .environmentObject(session)
                 .tint(session.theme.accentColor)
-                .preferredColorScheme(session.theme.preferredColorScheme)
-                .toolbarBackground(session.theme.panelStrongColor, for: .tabBar)
-                .toolbarBackground(.visible, for: .tabBar)
+                .preferredColorScheme((MobileAppearance(rawValue: appearance) ?? .system).colorScheme)
         }
     }
 }

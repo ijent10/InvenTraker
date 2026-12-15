@@ -30,17 +30,11 @@ export async function GET(request: Request) {
 
     const orgRef = principal.db.collection(firestoreCollections.orgs).doc(principal.orgId)
     const FieldValue = await adminFieldValue()
-    const [organization, stores, inventory, batches, orders, healthChecks, notifications, preferences, stockOperations, issueSnapshot] = await Promise.all([
+    const [organization, stores, notifications, preferences] = await Promise.all([
       orgRef.get(),
       orgCollection(principal, firestoreCollections.stores).get(),
-      capabilities.canViewInventory ? orgCollection(principal, firestoreCollections.inventory).get() : null,
-      capabilities.canViewInventory ? orgCollection(principal, firestoreCollections.inventoryBatches).get() : null,
-      capabilities.canViewOrders ? orgCollection(principal, firestoreCollections.orders).get() : null,
-      capabilities.canViewHealthChecks ? orgCollection(principal, firestoreCollections.healthChecks).get() : null,
       orgCollection(principal, firestoreCollections.notifications).get(),
-      principal.db.doc(userPreferencesPath(principal.uid)).get(),
-      orgCollection(principal, firestoreCollections.stockOperations).get(),
-      orgCollection(principal, firestoreCollections.operationalIssues).get()
+      principal.db.doc(userPreferencesPath(principal.uid)).get()
     ])
 
     let storeRecords = stores.docs
@@ -151,6 +145,15 @@ export async function GET(request: Request) {
       requestedStoreId || String(accessibleMemberStore?.id ?? storeRecords[0]?.id ?? "")
     )
     await assertStoreAccess(principal, selectedStoreId)
+    // Resolve and authorize the store before loading operational records.
+    const [inventory, batches, orders, healthChecks, stockOperations, issueSnapshot] = await Promise.all([
+      capabilities.canViewInventory ? orgCollection(principal, firestoreCollections.inventory).where("storeId", "==", selectedStoreId).get() : null,
+      capabilities.canViewInventory ? orgCollection(principal, firestoreCollections.inventoryBatches).where("storeId", "==", selectedStoreId).get() : null,
+      capabilities.canViewOrders ? orgCollection(principal, firestoreCollections.orders).where("storeId", "==", selectedStoreId).get() : null,
+      capabilities.canViewHealthChecks ? orgCollection(principal, firestoreCollections.healthChecks).where("storeId", "==", selectedStoreId).get() : null,
+      orgCollection(principal, firestoreCollections.stockOperations).where("storeId", "==", selectedStoreId).get(),
+      orgCollection(principal, firestoreCollections.operationalIssues).where("storeId", "==", selectedStoreId).get()
+    ])
     const matchesStore = (record: Record<string, unknown>) => mobileRecordMatchesStore(record, selectedStoreId)
     const inventoryRecords = (inventory?.docs ?? []).map((document) => mobileRecord(document.id, document.data())).filter(matchesStore)
     const batchRecords = (batches?.docs ?? []).map((document) => mobileRecord(document.id, document.data())).filter(matchesStore)

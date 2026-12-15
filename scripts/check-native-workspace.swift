@@ -39,6 +39,7 @@ private actor WorkspaceTestAPI: NativeWorkspaceAPI {
     func setFactsFailure(_ enabled: Bool, denied: Bool = false) { failFacts = enabled; denyFacts = denied }
     func setHideRemote(_ hidden: Bool) { hideRemote = hidden }
     func setRevision(_ value: Int) { var next = catalog.seedLayout; next.revision = value; remote = next }
+    func setRemote(_ layout: WorkspaceLayout) { remote = layout }
 }
 @main struct CheckNativeWorkspace {
     @MainActor static func main() async throws {
@@ -100,7 +101,25 @@ private actor WorkspaceTestAPI: NativeWorkspaceAPI {
         let expired = NativeWidgetCandidate(id: "expired", engineId: "inventory", title: "Expired", summary: "", severity: "critical", expiration: "2000-01-01T00:00:00.000Z", supportedSizes: [.medium], factors: .init(urgency: 1, operationalImpact: 1, userRelevance: 1, actionability: 1, recency: 1))
         var widget = seed.widgets[0]; widget.mode = .automatic
         precondition(WorkspaceGeometry.candidates([expired], widget: widget).isEmpty)
+        let assistant = NativeWidgetDefinition(id: "assistant", engineId: "assistant", title: "Assistant", description: "", supportedSizes: [.medium], supportedShapes: [.square], dataSource: "store-summary:assistant", href: "/assistant")
+        let assistantCatalog = WorkspaceCatalogResponse(schemaVersion: fixture.catalog.schemaVersion, definitions: fixture.catalog.definitions + [assistant], seedLayout: seed, defaultLayout: seed, unresolvedIds: [])
+        let assistantAPI = WorkspaceTestAPI(assistantCatalog)
+        var legacy = seed
+        var assistantWidget = seed.widgets[0]
+        assistantWidget.id = "old-assistant"
+        assistantWidget.engineId = "assistant"
+        assistantWidget.widgetDefinitionId = "assistant"
+        assistantWidget.gridY = 20
+        legacy.widgets.append(assistantWidget)
+        await assistantAPI.setRemote(legacy)
+        let withoutAssistant = NativeWorkspaceStore(api: assistantAPI, uid: seed.userId, orgId: seed.organizationId, device: .phone)
+        await withoutAssistant.load()
+        precondition(!withoutAssistant.definitions.contains { $0.engineId == "assistant" }, "Assistant must not appear in Add Widget")
+        precondition(withoutAssistant.layout?.widgets.contains { $0.id == "old-assistant" } == false, "Saved Assistant widgets must not reappear")
+        let originalCount = withoutAssistant.layout?.widgets.count
+        withoutAssistant.add(assistant)
+        precondition(withoutAssistant.layout?.widgets.count == originalCount, "Disabled Assistant cannot be added programmatically")
         store.cancel(); recovered.cancel(); offlineRecovery.cancel()
-        print("Native workspace passed: 120 shared grid/resize/compaction scenarios, duplicate/bounds validation, scoped draft recovery, initial cancel/save revision, offline retry, explicit revision conflicts, undo, store isolation, permission revocation and candidate expiry.")
+        print("Native workspace passed: disabled Assistant catalog/saved widgets, 120 shared grid/resize/compaction scenarios, duplicate/bounds validation, scoped draft recovery, initial cancel/save revision, offline retry, explicit revision conflicts, undo, store isolation, permission revocation and candidate expiry.")
     }
 }

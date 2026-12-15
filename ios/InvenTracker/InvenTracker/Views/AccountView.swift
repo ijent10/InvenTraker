@@ -2,9 +2,15 @@ import SwiftUI
 
 struct AccountView: View {
     var customizeHome: () -> Void = {}
+    var showTour: () -> Void = {}
+    var guideStep: GuideStep? = nil
     @EnvironmentObject private var session: AppSession
+    @Environment(\.openURL) private var openURL
+    @State private var unconfirmedChanges = 0
+    @State private var confirmReviewedChanges = false
 
     var body: some View {
+        ScrollViewReader { scroll in
         List {
             if let member = session.workspace?.session.member {
                 Section {
@@ -47,8 +53,20 @@ struct AccountView: View {
             } footer: {
                 Text("Access is controlled in the web portal. Pull to refresh or reopen the app after a permission change.")
             }
+            if unconfirmedChanges > 0 {
+                Section("Unconfirmed changes") {
+                    Text("A previous version could not confirm \(unconfirmedChanges) changes. Check activity history to see which changes were saved before trying them again.")
+                    Button("Open activity history") { openURL(AppConfig.baseURL.appendingPathComponent("history")) }
+                    Button("I’ve checked these changes") { confirmReviewedChanges = true }
+                }
+            }
             Section("App") {
-                if AppConfig.workspaceLayoutV2Enabled { Button(action: customizeHome) { Label("Customize your home screen", systemImage: "square.grid.2x2") } }
+                Button(action: showTour) { Label("Take a quick tour", systemImage: "sparkles") }
+                if AppConfig.workspaceLayoutV2Enabled {
+                    Button(action: customizeHome) { Label("Customize your home screen", systemImage: "square.grid.2x2") }
+                        .id(GuideTarget.accountCustomize)
+                        .tourTarget(.accountCustomize)
+                }
                 if session.hasWorkAccess {
                     NavigationLink { WorkTabSettingsView() } label: {
                         HStack(spacing: 12) {
@@ -81,20 +99,50 @@ struct AccountView: View {
             Section { Button("Sign out", role: .destructive) { Task { await session.signOut() } } }
         }
         .navigationTitle("Account")
+        .scrollContentBackground(.hidden)
+        .background(session.theme.backgroundColor)
+        .task(id: guideStep) {
+            if guideStep == .customizeEntry {
+                await Task.yield()
+                scroll.scrollTo(GuideTarget.accountCustomize, anchor: .center)
+            }
+        }
+        .task(id: session.workspace?.session.uid) { unconfirmedChanges = await session.api.legacyUnconfirmedOperationCount() }
+        .confirmationDialog("Have you checked which changes were saved?", isPresented: $confirmReviewedChanges, titleVisibility: .visible) {
+            Button("Clear reviewed notices") {
+                Task {
+                    await session.api.clearReviewedLegacyOperations()
+                    unconfirmedChanges = await session.api.legacyUnconfirmedOperationCount()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This only clears the notices on this iPhone. It does not undo any saved stock changes. Only repeat a change if activity history confirms it was not saved.")
+        }
+        }
     }
 }
 
 struct AppearanceSettingsView: View {
     @EnvironmentObject private var session: AppSession
+    @AppStorage(MobileAppearance.defaultsKey) private var appearance = MobileAppearance.system.rawValue
 
     var body: some View {
         List {
+            Section("Appearance") {
+                Picker("Color mode", selection: $appearance) {
+                    ForEach(MobileAppearance.allCases, id: \.rawValue) { mode in Text(mode.rawValue).tag(mode.rawValue) }
+                }
+                .pickerStyle(.segmented)
+                Text("Every theme adapts to this setting. System follows your iPhone’s appearance.")
+                    .font(.caption).foregroundStyle(session.theme.mutedColor)
+            }
             Section {
                 ForEach(Array(session.availableThemes.enumerated()), id: \.offset) { _, theme in
                     Button {
                         Task { await session.updateTheme(theme) }
                     } label: {
-                        ThemeChoiceRow(theme: theme, selected: theme == session.theme)
+                        ThemeChoiceRow(theme: theme, selected: theme.paletteIdentity == session.theme.paletteIdentity)
                     }
                     .buttonStyle(.plain)
                     .disabled(session.isWorking)
@@ -114,6 +162,8 @@ struct AppearanceSettingsView: View {
             }
         }
         .navigationTitle("Themes")
+        .scrollContentBackground(.hidden)
+        .background(session.theme.backgroundColor)
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -144,9 +194,6 @@ private struct ThemeChoiceRow: View {
                 Text(theme.name ?? "Personal theme")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(session.theme.textColor)
-                Text(theme.mode)
-                    .font(.caption)
-                    .foregroundStyle(session.theme.mutedColor)
             }
             Spacer(minLength: 8)
             if selected {
@@ -213,7 +260,7 @@ private struct CreateThemeView: View {
                 }
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.isWorking)
             } footer: {
-                Text("InvenTracker creates the matching control, panel, text, and dark-compatible colors automatically, then saves the full theme to your account.")
+                Text("Your colors become a matching palette for both light and dark appearances, then sync to your account.")
             }
         }
         .navigationTitle("Create theme")
@@ -232,21 +279,29 @@ struct NotificationsView: View {
                 if notifications.isEmpty {
                     ContentUnavailableView("Nothing to show", systemImage: "bell.slash")
                 } else {
-                    List(notifications) { notification in
+                    ScrollView {
+                    LazyVStack(spacing: 12) {
+                    ForEach(notifications) { notification in
+                        Button { Task { await session.readNotifications([notification.id]) } } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text(notification.title).font(.body.weight(.semibold))
+                                Text(notification.title).font(.body.weight(.semibold)).foregroundStyle(session.theme.textColor)
                                 if !notification.read { Circle().fill(session.theme.accentColor).frame(width: 7, height: 7) }
                             }
-                            Text(notification.detail).font(.subheadline).foregroundStyle(.secondary)
+                            Text(notification.detail).font(.subheadline).foregroundStyle(session.theme.mutedColor)
                         }
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
-                        .onTapGesture { Task { await session.readNotifications([notification.id]) } }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .appSurface()
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    }.padding(16)
                     }
                 }
             }
             .navigationTitle("Notifications")
+            .background(session.theme.backgroundColor)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }

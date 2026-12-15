@@ -23,49 +23,92 @@ final class OnDeviceAssistant: ObservableObject {
     }
 
     @Published private(set) var state: State = .checking
-    private let api = APIClient()
+    private let api: APIClient
     private var runtime: OnDeviceLlama?
     private var context: AssistantContextPayload?
+    private var preparationTask: Task<Void, Never>?
+    private var generation = UUID()
+
+    init(api: APIClient) { self.api = api }
+
+    func reset() {
+        generation = UUID()
+        preparationTask?.cancel()
+        preparationTask = nil
+        runtime = nil
+        context = nil
+        state = .checking
+    }
 
     func prepare() async {
+        guard MobileFeatures.assistantEnabled else { return }
         guard runtime == nil else { state = .ready; return }
+        if let preparationTask {
+            await preparationTask.value
+            return
+        }
+        let generation = self.generation
+        let task = Task { await prepareRuntime(generation: generation) }
+        preparationTask = task
+        defer { if self.generation == generation { preparationTask = nil } }
+        await task.value
+    }
+
+    private func prepareRuntime(generation: UUID) async {
         do {
             state = .checking
             async let manifestRequest = api.assistantModelManifest()
             async let contextRequest = api.assistantBusinessContext()
             let (manifest, businessContext) = try await (manifestRequest, contextRequest)
+            guard self.generation == generation, !Task.isCancelled else { return }
             context = businessContext
             let modelURL = try modelLocation(for: manifest.id)
-            let modelIsCurrent = FileManager.default.fileExists(atPath: modelURL.path)
-                ? try sha256(modelURL) == manifest.sha256.lowercased()
-                : false
+            let modelIsCurrent = try await Task.detached(priority: .utility) {
+                FileManager.default.fileExists(atPath: modelURL.path)
+                    ? try Self.sha256(modelURL) == manifest.sha256.lowercased()
+                    : false
+            }.value
+            guard self.generation == generation, !Task.isCancelled else { return }
             if !modelIsCurrent {
                 state = .downloading
                 let remote = try requireURL(manifest.downloadURL)
                 let temporary = try await api.downloadAssistantModel(from: remote)
-                guard try sha256(temporary) == manifest.sha256.lowercased() else {
+                let digest = try await Task.detached(priority: .utility) { try Self.sha256(temporary) }.value
+                guard self.generation == generation, !Task.isCancelled else { return }
+                guard digest == manifest.sha256.lowercased() else {
                     throw APIClientError.server("model_verification_failed", "The model download did not pass its safety check.")
                 }
                 try? FileManager.default.removeItem(at: modelURL)
                 try FileManager.default.moveItem(at: temporary, to: modelURL)
             }
+            guard self.generation == generation, !Task.isCancelled else { return }
             state = .loading
-            runtime = try OnDeviceLlama(modelURL: modelURL)
+            let loaded = try await Task.detached(priority: .utility) { try OnDeviceLlama(modelURL: modelURL) }.value
+            guard self.generation == generation, !Task.isCancelled else { return }
+            runtime = loaded
             state = .ready
         } catch {
+            guard self.generation == generation, !Task.isCancelled else { return }
             state = .failed(error.localizedDescription)
         }
     }
 
     func answer(question: String, history: [AssistantMessage]) async throws -> String {
+        guard MobileFeatures.assistantEnabled else {
+            throw APIClientError.server("feature_unavailable", "Assistant is currently unavailable.")
+        }
+        let generation = self.generation
         if runtime == nil { await prepare() }
+        guard self.generation == generation else { throw CancellationError() }
         guard let runtime else {
             if case .failed(let message) = state { throw APIClientError.server("on_device_ai_unavailable", message) }
             throw APIClientError.server("on_device_ai_unavailable", "The on-device assistant is not ready yet.")
         }
         if let refreshedContext = try? await api.assistantBusinessContext() {
+            guard self.generation == generation else { throw CancellationError() }
             context = refreshedContext
         }
+        guard self.generation == generation else { throw CancellationError() }
         let prompt = prompt(question: question, history: history)
         return try await runtime.complete(prompt: prompt)
     }
@@ -115,16 +158,16 @@ final class OnDeviceAssistant: ObservableObject {
         return url
     }
 
-    private func sha256(_ url: URL) throws -> String {
+    nonisolated private static func sha256(_ url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var digest = SHA256()
-        while autoreleasepool(invoking: {
-            let data = try? handle.read(upToCount: 4 * 1024 * 1024)
-            guard let data, !data.isEmpty else { return false }
+        while true {
+            try Task.checkCancellation()
+            let data = try handle.read(upToCount: 4 * 1024 * 1024) ?? Data()
+            if data.isEmpty { break }
             digest.update(data: data)
-            return true
-        }) {}
+        }
         return digest.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }

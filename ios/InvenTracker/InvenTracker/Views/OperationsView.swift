@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkShortcutHostView: View {
+    @Environment(\.guidedTour) private var guide
     let shortcut: WorkShortcut
 
     var body: some View {
@@ -9,7 +10,11 @@ struct WorkShortcutHostView: View {
             case .work:
                 OperationsView()
             case .assistant:
-                AssistantChatView()
+                if MobileFeatures.assistantEnabled {
+                    AssistantChatView()
+                } else {
+                    ContentUnavailableView("Tool unavailable", systemImage: "square.grid.2x2", description: Text("Choose another tool from All work."))
+                }
             case .inventory:
                 InventoryView()
             case .spotCheck:
@@ -41,6 +46,7 @@ struct WorkShortcutHostView: View {
                         Label("All work", systemImage: "square.grid.2x2")
                     }
                     .accessibilityLabel("All work")
+                    .tourTarget(.allToolsButton, guide: guide)
                 }
             }
         }
@@ -86,6 +92,7 @@ struct OperationsView: View {
         }
         .background(session.theme.backgroundColor)
         .navigationTitle("Work Tools")
+        .tourTarget(.allToolsList)
     }
 
     private func canOpen(_ shortcut: WorkShortcut) -> Bool {
@@ -174,6 +181,7 @@ struct WorkTabSettingsView: View {
             }
         }
         .navigationTitle("Shortcut button")
+        .tourTarget(.shortcutOptions)
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -206,6 +214,13 @@ struct SpotCheckView: View {
     @State private var scanEntry = false
     @State private var manualPicker = false
     @State private var error = ""
+    @State private var loadedDraftKey: String?
+
+    private var draftKey: String {
+        let identity = [session.workspace?.session.uid ?? "", session.workspace?.session.orgId ?? "", session.selectedStoreId]
+        let encoded = (try? JSONEncoder().encode(identity)) ?? Data()
+        return "inventraker.spot-check-draft.v1." + encoded.base64EncodedString()
+    }
 
     var body: some View {
         ZStack {
@@ -225,6 +240,11 @@ struct SpotCheckView: View {
                     ContentUnavailableView("Ready for a count", systemImage: "viewfinder", description: Text("Scan the first product to begin."))
                         .listRowBackground(Color.clear)
                 } else {
+                    Section {
+                        Text("Unsubmitted counts are saved on this iPhone.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Section("Items counted") {
                         ForEach(lines) { line in
                             let item = session.inventory.first { $0.id == line.itemId }
@@ -238,6 +258,7 @@ struct SpotCheckView: View {
                                 Button("Edit") { editingItem = item }.buttonStyle(.bordered)
                             }
                         }
+                        .onDelete { offsets in lines.remove(atOffsets: offsets) }
                     }
                 }
             }
@@ -258,6 +279,7 @@ struct SpotCheckView: View {
                 .transition(.scale.combined(with: .opacity))
             }
         }
+        .disabled(session.isWorking)
         .navigationTitle("Spot Check")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -276,6 +298,21 @@ struct SpotCheckView: View {
                     editingItem = item
                     manualPicker = false
                 }
+            }
+        }
+        .task(id: draftKey) {
+            let key = draftKey
+            loadedDraftKey = nil
+            let saved = UserDefaults.standard.data(forKey: key)
+            lines = saved.flatMap { try? JSONDecoder().decode([SpotCheckLine].self, from: $0) } ?? []
+            loadedDraftKey = key
+        }
+        .onChange(of: lines) { _, updated in
+            guard loadedDraftKey == draftKey else { return }
+            if updated.isEmpty {
+                UserDefaults.standard.removeObject(forKey: draftKey)
+            } else if let data = try? JSONEncoder().encode(updated) {
+                UserDefaults.standard.set(data, forKey: draftKey)
             }
         }
         .alert("Couldn’t save", isPresented: .constant(!error.isEmpty)) {
@@ -324,8 +361,8 @@ private struct CountEntryCard: View {
                 Text("Count item").font(.caption.weight(.semibold)).foregroundStyle(session.theme.mutedColor)
                 Text(item.name).font(.title3.bold()).foregroundStyle(session.theme.textColor)
             }
-            Stepper("Sales floor: \(front.formattedQuantity)", value: $front, in: 0...100_000)
-            Stepper("Backstock: \(back.formattedQuantity)", value: $back, in: 0...100_000)
+            StockQuantityInput(title: "Sales floor", unit: item.unit, value: $front)
+            StockQuantityInput(title: "Backstock", unit: item.unit, value: $back)
             if item.expires {
                 DatePicker("Expiration", selection: $expiration, displayedComponents: .date)
             }
@@ -343,6 +380,7 @@ private struct CountEntryCard: View {
                 Button("Save count") {
                     onSave(SpotCheckLine(itemId: item.id, expectedRevision: item.revision, frontStock: front, backStock: back, expirationDate: item.expires ? expiration.ISO8601Format() : nil))
                 }
+                .disabled(!StockQuantityEntry.valid(front) || !StockQuantityEntry.valid(back))
                 .font(.body.weight(.semibold))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 13)
@@ -385,7 +423,7 @@ struct RestockView: View {
             Section("Sales floor count") {
                 ForEach($lines) { $line in
                     let item = session.inventory.first { $0.id == line.itemId }
-                    Stepper("\(item?.name ?? "Item"): \(line.countedFrontStock.formattedQuantity)", value: $line.countedFrontStock, in: 0...100_000)
+                    StockQuantityInput(title: item?.name ?? "Item", unit: item?.unit ?? "units", value: $line.countedFrontStock)
                 }
             }
             if !recommendations.isEmpty {
@@ -402,7 +440,7 @@ struct RestockView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(recommendations.isEmpty ? "Calculate" : "Complete") { action() }
-                    .disabled(lines.isEmpty || session.isWorking || calculating)
+                    .disabled(lines.isEmpty || lines.contains { !StockQuantityEntry.valid($0.countedFrontStock) } || session.isWorking || calculating)
             }
         }
         .sheet(isPresented: $scanEntry) {
@@ -423,7 +461,8 @@ struct RestockView: View {
     }
 
     private func action() {
-        guard !calculating && !session.isWorking else { return }
+        guard !calculating && !session.isWorking, !lines.isEmpty,
+              lines.allSatisfy({ StockQuantityEntry.valid($0.countedFrontStock) }) else { return }
         calculating = true
         Task {
             defer { calculating = false }
@@ -491,7 +530,7 @@ struct WasteView: View {
             }
             Section("Item") {
                 LabeledContent("Product", value: selected?.name ?? "Not selected")
-                Stepper("Quantity: \(quantity.formattedQuantity)", value: $quantity, in: 1...100_000)
+                StockQuantityInput(title: "Quantity", unit: selected?.unit ?? "units", value: $quantity, minimum: 0.001)
                 Picker("Stock area", selection: $area) {
                     Text("Sales floor").tag("front")
                     Text("Backstock").tag("back")
@@ -508,7 +547,7 @@ struct WasteView: View {
             }
             Section("Reason") { TextField("Damaged, expired, quality…", text: $reason, axis: .vertical) }
             Button("Record discard") { submit() }
-                .disabled(selected == nil || reason.trimmingCharacters(in: .whitespaces).isEmpty || session.isWorking)
+                .disabled(selected == nil || !StockQuantityEntry.valid(quantity, minimum: 0.001) || reason.trimmingCharacters(in: .whitespaces).isEmpty || session.isWorking)
         }
         .navigationTitle("Discards")
         .sheet(isPresented: $scanEntry) {
@@ -580,7 +619,7 @@ struct ReceivingView: View {
             }
             Section("Delivery") {
                 LabeledContent("Product", value: selected?.name ?? "Not selected")
-                Stepper("Quantity: \(quantity.formattedQuantity)", value: $quantity, in: 1...100_000)
+                StockQuantityInput(title: "Quantity", unit: selected?.unit ?? "units", value: $quantity, minimum: 0.001)
                 if selected?.expires == true {
                     DatePicker("Expiration", selection: $expiration, displayedComponents: .date)
                 }
@@ -595,7 +634,7 @@ struct ReceivingView: View {
             }
             Section {
                 Button("Receive into backstock") { submit() }
-                    .disabled(selected == nil || session.isWorking)
+                    .disabled(selected == nil || !StockQuantityEntry.valid(quantity, minimum: 0.001) || session.isWorking)
             }
         }
         .navigationTitle("Receiving")
@@ -695,11 +734,7 @@ struct TransferView: View {
                 .pickerStyle(.segmented)
                 if let selected {
                     LabeledContent("Available", value: "\(available.formattedQuantity) \(selected.unit)")
-                    Stepper(
-                        "Quantity: \(quantity.formattedQuantity)",
-                        value: $quantity,
-                        in: 1...max(1, available)
-                    )
+                    StockQuantityInput(title: "Quantity", unit: selected.unit, value: $quantity, minimum: 0.001, maximum: max(0.001, available))
                     .disabled(available <= 0)
                     LabeledContent("Move to", value: destination == "front" ? "Sales floor" : "Backstock")
                     if !eligibleBatches.isEmpty {
@@ -714,12 +749,12 @@ struct TransferView: View {
             }
             Section {
                 Button("Save transfer") { submit() }
-                    .disabled(selected == nil || available <= 0 || session.isWorking)
+                    .disabled(selected == nil || available <= 0 || !StockQuantityEntry.valid(quantity, minimum: 0.001, maximum: available) || session.isWorking)
             }
         }
         .navigationTitle("Transfer")
         .onChange(of: source) { _, _ in
-            quantity = min(max(1, quantity), max(1, available))
+            quantity = min(max(0.001, quantity.isFinite ? quantity : 1), max(0.001, available))
             selectedBatchId = ""
         }
         .sheet(isPresented: $scanEntry) {
@@ -768,7 +803,7 @@ struct TransferView: View {
     private func select(_ item: InventoryItem) {
         selected = item
         selectedBatchId = ""
-        quantity = min(max(1, quantity), max(1, source == "front" ? item.frontStock : item.backStock))
+        quantity = min(max(0.001, quantity.isFinite ? quantity : 1), max(0.001, source == "front" ? item.frontStock : item.backStock))
     }
 }
 

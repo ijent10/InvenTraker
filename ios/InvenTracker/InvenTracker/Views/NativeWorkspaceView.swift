@@ -12,19 +12,20 @@ struct NativeWorkspaceView: View {
     @State private var catalogVisible = false
     @State private var configuredWidget: WorkspaceWidget?
     let storeId: String
+    let isDashboardVisible: Bool
     let openModule: (WorkShortcut) -> Void
     let useStandardHome: () -> Void
     private let gap: CGFloat = 12
     private var rowHeight: CGFloat { typeSize.isAccessibilitySize ? 128 : 84 }
 
-    init(api: APIClient, uid: String, orgId: String, storeId: String, device: WorkspaceDevice, editing: Binding<Bool>, openModule: @escaping (WorkShortcut) -> Void, useStandardHome: @escaping () -> Void) {
+    init(api: APIClient, uid: String, orgId: String, storeId: String, device: WorkspaceDevice, isDashboardVisible: Bool, editing: Binding<Bool>, openModule: @escaping (WorkShortcut) -> Void, useStandardHome: @escaping () -> Void) {
         _model = StateObject(wrappedValue: NativeWorkspaceStore(api: api, uid: uid, orgId: orgId, device: device))
-        _editing = editing; self.storeId = storeId; self.openModule = openModule; self.useStandardHome = useStandardHome
+        _editing = editing; self.isDashboardVisible = isDashboardVisible; self.storeId = storeId; self.openModule = openModule; self.useStandardHome = useStandardHome
     }
-    private var refreshIdentity: String { "\(storeId):\(scenePhase):\(model.layout?.widgets.map(\.widgetDefinitionId).sorted().joined(separator: ",") ?? "loading")" }
+    private var refreshIdentity: String { "\(storeId):\(scenePhase):\(isDashboardVisible):\(editing):\(model.layout?.widgets.map(\.widgetDefinitionId).sorted().joined(separator: ",") ?? "loading")" }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if model.layout != nil { editorControls }
+            if model.layout != nil && editing { editorControls.tourTarget(.widgetEditor) }
             if !model.message.isEmpty { Text(model.message).font(.subheadline).accessibilityAddTraits(.updatesFrequently) }
             if model.loading { ProgressView("Loading your home…").frame(maxWidth: .infinity).padding() }
             if model.layout == nil && !model.loading {
@@ -50,7 +51,7 @@ struct NativeWorkspaceView: View {
             }
             if let layout = model.layout {
                 if model.factsAreStale && model.data != nil { Label("Last saved snapshot · reconnect to refresh", systemImage: "wifi.exclamationmark").font(.caption).foregroundStyle(session.theme.mutedColor) }
-                if layout.widgets.isEmpty { Text("Your home is empty. Choose Customize, then Add Widget.").font(.subheadline).padding() }
+                if layout.widgets.isEmpty { Text("Your home is empty. Open Account → Customize your home screen to add widgets.").font(.subheadline).padding() }
                 workspaceGrid(layout)
             }
         }
@@ -58,15 +59,15 @@ struct NativeWorkspaceView: View {
         .task { await model.load() }
         .task(id: refreshIdentity) {
             // Leaving Home or changing store cancels this task; old facts are scoped and discarded.
-            guard scenePhase == .active, model.layout != nil else { return }
-            await model.refresh(storeId: storeId, force: true)
+            guard isDashboardVisible, !editing, scenePhase == .active, model.layout != nil else { return }
+            await model.refresh(storeId: storeId)
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                let interval = ProcessInfo.processInfo.isLowPowerModeEnabled ? 60 : 30
+                do { try await Task.sleep(for: .seconds(interval), tolerance: .seconds(5)) } catch { return }
                 await model.refresh(storeId: storeId)
             }
         }
         .onChange(of: storeId) { _, _ in model.invalidateVisibleData() }
-        .onDisappear { model.invalidateVisibleData() }
         .sensoryFeedback(.selection, trigger: model.activeGestureId)
         .sheet(isPresented: $catalogVisible) { widgetCatalog }
         .sheet(item: $configuredWidget) { widget in configuration(widget) }
@@ -74,16 +75,20 @@ struct NativeWorkspaceView: View {
     private var editorControls: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(editing ? "Edit your home" : "Your workspace").font(.headline)
+                Text("Edit your home").font(.headline)
                 Spacer()
                 if editing {
-                    Button("Cancel") { model.cancel(); editing = false }.disabled(model.saving)
-                    Button(model.saving ? "Saving…" : "Done") { Task { if await model.save() { editing = false } } }.fontWeight(.semibold).disabled(model.saving)
-                } else { Button("Customize") { editing = true }.accessibilityLabel("Customize your home screen") }
+                    Button("Cancel") { model.cancel(); editing = false }
+                        .buttonStyle(.borderedProminent).tint(.red).foregroundStyle(.white)
+                        .controlSize(.regular).disabled(model.saving)
+                    Button(model.saving ? "Saving…" : "Done") { Task { if await model.save() { editing = false } } }
+                        .buttonStyle(.borderedProminent).tint(.blue).foregroundStyle(.white)
+                        .controlSize(.regular).fontWeight(.semibold).disabled(model.saving)
+                }
             }
             if editing {
                 ViewThatFits(in: .horizontal) {
-                    HStack { editActions }
+                    HStack(spacing: 10) { editActions }
                     VStack(alignment: .leading, spacing: 10) { editActions }
                 }
                 Picker("Widget shape", selection: Binding(get: { model.layout?.shapePreference ?? .roundedSquare }, set: model.setShape)) {
@@ -95,9 +100,12 @@ struct NativeWorkspaceView: View {
         }
     }
     @ViewBuilder private var editActions: some View {
-        Button { catalogVisible = true } label: { Label("Add Widget", systemImage: "plus") }.disabled(model.saving || (model.layout?.widgets.count ?? 0) >= 60)
-        Button { model.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }.disabled(model.saving || model.history.isEmpty)
-        Button("Reset layout") { model.reset() }.disabled(model.saving)
+        Button { catalogVisible = true } label: { Label("Add Widget", systemImage: "plus").frame(minHeight: 28) }
+            .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle).disabled(model.saving || (model.layout?.widgets.count ?? 0) >= 60)
+        Button { model.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward").frame(minHeight: 28) }
+            .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle).disabled(model.saving || model.history.isEmpty)
+        Button { model.reset() } label: { Text("Reset Layout").frame(minHeight: 28) }
+            .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle).disabled(model.saving)
     }
     private func workspaceGrid(_ layout: WorkspaceLayout) -> some View {
         let maxRow = layout.widgets.map { $0.gridY + $0.gridHeight }.max() ?? 0

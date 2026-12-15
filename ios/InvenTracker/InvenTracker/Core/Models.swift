@@ -1,5 +1,33 @@
 import Foundation
 
+enum StockQuantityEntry {
+    static func parse(_ text: String, locale: Locale = .current) -> Double? {
+        let separator = locale.decimalSeparator ?? "."
+        let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: separator)
+        guard parts.count <= 2, parts.joined().isEmpty == false,
+              parts.allSatisfy({ $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+              parts.count == 1 || parts[1].count <= 3 else { return nil }
+        return Double(parts.joined(separator: "."))
+    }
+
+    static func valid(_ value: Double, minimum: Double = 0, maximum: Double = 100_000) -> Bool {
+        value.isFinite && value >= minimum && value <= maximum && abs(value * 1000 - (value * 1000).rounded()) < 0.000001
+    }
+}
+
+enum MobileFeatures {
+    static let assistantEnabled = false
+
+    static func widgetEnabled(engineId: String, definitionId: String) -> Bool {
+        assistantEnabled || (engineId != "assistant" && definitionId != "assistant")
+    }
+}
+
+enum MobileAppearance: String, CaseIterable {
+    case system = "System", light = "Light", dark = "Dark"
+    static let defaultsKey = "inventraker.appearance.v1"
+}
+
 /// Versioned engine responses coexist with the mobile compatibility envelope.
 struct EngineResult<Value: Decodable>: Decodable {
     let requestId: String
@@ -151,6 +179,55 @@ struct MobileTodayIssue: Identifiable, Decodable {
     let suggestedAction: String
     let action: MobileIssueAction
     let freshness: MobileIssueFreshness
+    let timeSensitive: Bool?
+}
+
+struct TodayIssueGroup: Identifiable {
+    let id: String
+    var issues: [MobileTodayIssue]
+    var timed: Bool { issues.count == 1 && issues[0].hasTimedDeadline }
+    var actionKind: String { issues[0].action.kind }
+    var title: String {
+        if timed { return issues[0].title }
+        switch actionKind {
+        case "spot_check": return "Spot checks"
+        case "orders": return "Orders to review"
+        case "waste": return "Expiry and discards"
+        default: return "Inventory to review"
+        }
+    }
+    var icon: String {
+        switch actionKind {
+        case "spot_check": "viewfinder"
+        case "orders": "cart"
+        case "waste": "calendar.badge.exclamationmark"
+        default: "shippingbox"
+        }
+    }
+}
+
+extension MobileTodayIssue {
+    var hasTimedDeadline: Bool {
+        guard let deadline, !deadline.isEmpty else { return false }
+        // Counts also carry a freshness date. That is not an order cutoff.
+        return timeSensitive == true || type == "order_cutoff"
+    }
+}
+
+enum TodayPresentation {
+    static func groups(_ issues: [MobileTodayIssue]) -> [TodayIssueGroup] {
+        var result: [TodayIssueGroup] = []
+        var indexes: [String: Int] = [:]
+        for issue in issues {
+            let key = issue.hasTimedDeadline ? "timed:\(issue.id)" : "action:\(issue.action.kind)"
+            if let index = indexes[key] { result[index].issues.append(issue) }
+            else {
+                indexes[key] = result.count
+                result.append(TodayIssueGroup(id: key, issues: [issue]))
+            }
+        }
+        return result
+    }
 }
 
 struct MobileIssueEvidence: Decodable {
@@ -294,20 +371,20 @@ struct MobileTheme: Codable, Equatable {
         muted: "#94a3b8",
         subtle: "#64748b",
         buttonText: "#ffffff",
-        mode: "Dark",
+        mode: "System",
         dense: false
     )
 
     static let websitePresets: [MobileTheme] = [
         .standard,
-        MobileTheme(name: "Fresh green", accent: "#16a34a", secondary: "#0f766e", background: "#f0fdf4", backgroundSoft: "#dcfce7", panel: "#f8fafc", panelStrong: "#ffffff", controlBg: "#ffffff", controlHover: "#ecfdf5", controlBorder: "#86efac", text: "#052e16", muted: "#166534", subtle: "#4d7c0f", buttonText: "#ffffff", mode: "Light", dense: false),
-        MobileTheme(name: "High contrast", accent: "#f59e0b", secondary: "#22c55e", background: "#020617", backgroundSoft: "#111827", panel: "#020617", panelStrong: "#030712", controlBg: "#000000", controlHover: "#1f2937", controlBorder: "#f59e0b", text: "#fff7ed", muted: "#fde68a", subtle: "#fbbf24", buttonText: "#111827", mode: "Dark", dense: false),
-        MobileTheme(name: "Pride", accent: "#ef4444", secondary: "#a855f7", background: "#101022", backgroundSoft: "#1e1b4b", panel: "#17122f", panelStrong: "#211844", controlBg: "#120f2a", controlHover: "#2e245f", controlBorder: "#f97316", text: "#fff7ed", muted: "#fbcfe8", subtle: "#fde68a", buttonText: "#ffffff", mode: "Dark", dense: false),
-        MobileTheme(name: "Valentines", accent: "#e11d48", secondary: "#db2777", background: "#fff1f2", backgroundSoft: "#fce7f3", panel: "#ffffff", panelStrong: "#fff7fb", controlBg: "#ffffff", controlHover: "#ffe4e6", controlBorder: "#fda4af", text: "#4c0519", muted: "#9f1239", subtle: "#be185d", buttonText: "#ffffff", mode: "Light", dense: false),
-        MobileTheme(name: "Christmas", accent: "#dc2626", secondary: "#22c55e", background: "#07130d", backgroundSoft: "#052e16", panel: "#0f1f17", panelStrong: "#13251a", controlBg: "#08170f", controlHover: "#16351f", controlBorder: "#15803d", text: "#fef2f2", muted: "#bbf7d0", subtle: "#fca5a5", buttonText: "#ffffff", mode: "Dark", dense: false),
-        MobileTheme(name: "Halloween", accent: "#f97316", secondary: "#a855f7", background: "#120817", backgroundSoft: "#2e1065", panel: "#1b1024", panelStrong: "#24112f", controlBg: "#0f0713", controlHover: "#321244", controlBorder: "#f97316", text: "#fff7ed", muted: "#fdba74", subtle: "#c084fc", buttonText: "#111827", mode: "Dark", dense: false),
-        MobileTheme(name: "Northern lights", accent: "#22d3ee", secondary: "#a78bfa", background: "#031525", backgroundSoft: "#0f766e", panel: "#082f49", panelStrong: "#0b324e", controlBg: "#051923", controlHover: "#164e63", controlBorder: "#22d3ee", text: "#ecfeff", muted: "#a5f3fc", subtle: "#c4b5fd", buttonText: "#06202a", mode: "Dark", dense: false),
-        MobileTheme(name: "Cosmo and Wanda", accent: "#ff4fd8", secondary: "#43ff64", background: "#15051d", backgroundSoft: "#29143a", panel: "#21102f", panelStrong: "#2f1544", controlBg: "#180820", controlHover: "#3b1654", controlBorder: "#43ff64", text: "#fff5fd", muted: "#f0abfc", subtle: "#86efac", buttonText: "#19051f", mode: "Dark", dense: false)
+        MobileTheme(name: "Fresh green", accent: "#16a34a", secondary: "#0f766e", background: "#f0fdf4", backgroundSoft: "#dcfce7", panel: "#f8fafc", panelStrong: "#ffffff", controlBg: "#ffffff", controlHover: "#ecfdf5", controlBorder: "#86efac", text: "#052e16", muted: "#166534", subtle: "#4d7c0f", buttonText: "#ffffff", mode: "System", dense: false),
+        MobileTheme(name: "High contrast", accent: "#f59e0b", secondary: "#22c55e", background: "#020617", backgroundSoft: "#111827", panel: "#020617", panelStrong: "#030712", controlBg: "#000000", controlHover: "#1f2937", controlBorder: "#f59e0b", text: "#fff7ed", muted: "#fde68a", subtle: "#fbbf24", buttonText: "#111827", mode: "System", dense: false),
+        MobileTheme(name: "Pride", accent: "#ef4444", secondary: "#a855f7", background: "#101022", backgroundSoft: "#1e1b4b", panel: "#17122f", panelStrong: "#211844", controlBg: "#120f2a", controlHover: "#2e245f", controlBorder: "#f97316", text: "#fff7ed", muted: "#fbcfe8", subtle: "#fde68a", buttonText: "#ffffff", mode: "System", dense: false),
+        MobileTheme(name: "Valentines", accent: "#e11d48", secondary: "#db2777", background: "#fff1f2", backgroundSoft: "#fce7f3", panel: "#ffffff", panelStrong: "#fff7fb", controlBg: "#ffffff", controlHover: "#ffe4e6", controlBorder: "#fda4af", text: "#4c0519", muted: "#9f1239", subtle: "#be185d", buttonText: "#ffffff", mode: "System", dense: false),
+        MobileTheme(name: "Christmas", accent: "#dc2626", secondary: "#22c55e", background: "#07130d", backgroundSoft: "#052e16", panel: "#0f1f17", panelStrong: "#13251a", controlBg: "#08170f", controlHover: "#16351f", controlBorder: "#15803d", text: "#fef2f2", muted: "#bbf7d0", subtle: "#fca5a5", buttonText: "#ffffff", mode: "System", dense: false),
+        MobileTheme(name: "Halloween", accent: "#f97316", secondary: "#a855f7", background: "#120817", backgroundSoft: "#2e1065", panel: "#1b1024", panelStrong: "#24112f", controlBg: "#0f0713", controlHover: "#321244", controlBorder: "#f97316", text: "#fff7ed", muted: "#fdba74", subtle: "#c084fc", buttonText: "#111827", mode: "System", dense: false),
+        MobileTheme(name: "Northern lights", accent: "#22d3ee", secondary: "#a78bfa", background: "#031525", backgroundSoft: "#0f766e", panel: "#082f49", panelStrong: "#0b324e", controlBg: "#051923", controlHover: "#164e63", controlBorder: "#22d3ee", text: "#ecfeff", muted: "#a5f3fc", subtle: "#c4b5fd", buttonText: "#06202a", mode: "System", dense: false),
+        MobileTheme(name: "Cosmo and Wanda", accent: "#ff4fd8", secondary: "#43ff64", background: "#15051d", backgroundSoft: "#29143a", panel: "#21102f", panelStrong: "#2f1544", controlBg: "#180820", controlHover: "#3b1654", controlBorder: "#43ff64", text: "#fff5fd", muted: "#f0abfc", subtle: "#86efac", buttonText: "#19051f", mode: "System", dense: false)
     ]
 
     static func newTheme(name: String, accent: String, secondary: String, background: String) -> MobileTheme {
@@ -326,7 +403,7 @@ struct MobileTheme: Codable, Equatable {
             muted: "#475569",
             subtle: "#64748b",
             buttonText: contrastText(for: accent),
-            mode: "Light",
+            mode: "System",
             dense: false
         )
     }
@@ -388,6 +465,71 @@ struct MobileTheme: Codable, Equatable {
         self.buttonText = buttonText
         self.mode = mode
         self.dense = dense
+    }
+}
+
+struct MobileThemePalette {
+    let accent: String
+    let secondary: String
+    let background: String
+    let backgroundSoft: String
+    let panel: String
+    let panelStrong: String
+    let controlBackground: String
+    let controlHover: String
+    let border: String
+    let text: String
+    let muted: String
+    let subtle: String
+    let buttonText: String
+
+    static func rgb(_ hex: String) -> [Double] {
+        let value = UInt32(hex.replacingOccurrences(of: "#", with: ""), radix: 16) ?? 0x2563eb
+        return [Double((value >> 16) & 255), Double((value >> 8) & 255), Double(value & 255)]
+    }
+    static func blend(_ color: String, _ base: String, _ amount: Double) -> String {
+        let values = zip(rgb(color), rgb(base)).map { Int(($0 * (1 - amount) + $1 * amount).rounded()) }
+        return String(format: "#%02x%02x%02x", values[0], values[1], values[2])
+    }
+    static func contrast(_ a: String, _ b: String) -> Double {
+        func luminance(_ hex: String) -> Double {
+            let linear = rgb(hex).map { value -> Double in
+                let channel = value / 255
+                return channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+            }
+            return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
+        }
+        let first = luminance(a), second = luminance(b)
+        return (max(first, second) + 0.05) / (min(first, second) + 0.05)
+    }
+}
+
+extension MobileTheme {
+    func palette(dark: Bool) -> MobileThemePalette {
+        let tone = background ?? accent
+        let background = MobileThemePalette.blend(tone, dark ? "#080b12" : "#ffffff", dark ? 0.88 : 0.96)
+        let panel = MobileThemePalette.blend(tone, dark ? "#151d2b" : "#ffffff", dark ? 0.9 : 0.99)
+        let strong = MobileThemePalette.blend(tone, dark ? "#202b3b" : "#ffffff", dark ? 0.88 : 0.98)
+        func accessible(_ source: String) -> String {
+            let target = dark ? "#ffffff" : "#000000"
+            let threshold = name == "High contrast" ? 7.0 : 4.5
+            for step in 0...40 {
+                let candidate = MobileThemePalette.blend(source, target, Double(step) / 40)
+                if [background, panel, strong].allSatisfy({ MobileThemePalette.contrast(candidate, $0) >= threshold }) { return candidate }
+            }
+            return target
+        }
+        let accent = accessible(self.accent)
+        return MobileThemePalette(
+            accent: accent, secondary: accessible(secondary), background: background,
+            backgroundSoft: MobileThemePalette.blend(tone, dark ? "#121b29" : "#f1f5f9", 0.9),
+            panel: panel, panelStrong: strong, controlBackground: panel,
+            controlHover: MobileThemePalette.blend(accent, dark ? "#243147" : "#ffffff", 0.9),
+            border: MobileThemePalette.blend(accent, dark ? "#65748b" : "#b6c2d2", 0.75),
+            text: dark ? "#f8fafc" : "#111827", muted: dark ? "#c0cad9" : "#475569",
+            subtle: dark ? "#a8b6ca" : "#526077",
+            buttonText: MobileThemePalette.contrast(accent, "#ffffff") >= MobileThemePalette.contrast(accent, "#000000") ? "#ffffff" : "#000000"
+        )
     }
 }
 
@@ -724,6 +866,11 @@ struct InventoryBatch: Identifiable, Decodable, Hashable {
     }
 }
 
+struct OrderTransitionResult: Decodable {
+    let orderId: String
+    let status: String
+}
+
 struct OrderDraft: Identifiable, Decodable, Hashable {
     let id: String
     let vendorId: String
@@ -732,7 +879,7 @@ struct OrderDraft: Identifiable, Decodable, Hashable {
     let lines: [OrderLine]
     let estimatedTotal: String
     let minimum: String
-    let status: String
+    var status: String
     let dueBy: String
     let dueAt: String
     let expectedArrival: String
@@ -857,7 +1004,7 @@ struct WorkspaceNotification: Identifiable, Decodable, Hashable {
     }
 }
 
-struct SpotCheckLine: Encodable, Identifiable {
+struct SpotCheckLine: Codable, Equatable, Identifiable {
     let itemId: String
     let expectedRevision: Int
     var frontStock: Double

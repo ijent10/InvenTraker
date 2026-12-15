@@ -1,0 +1,27 @@
+{
+  "runId": "usda-branded-2026-10-29-17f1e52ea918",
+  "importedAt": "2026-12-07T03:34:32.604Z",
+  "sourceSha256": "17f1e52ea91854d8c6c266487597bf1dd6ce63441bfe27c9e61f64e2768440c7",
+  "lastId": 2779239,
+  "counters": {
+    "created": 431330,
+    "existing": 134,
+    "invalid": 1,
+    "oversized": 0,
+    "processed": 431465
+  },
+  "status": "complete",
+  "updatedAt": "2026-12-07T03:51:12.898Z",
+  "databaseProductsFromRun": 431330,
+  "totalCatalogProducts": 431661,
+  "sourceCounts": {
+    "foodRows": 2010212,
+    "brandedRows": 2010212,
+    "nutrientRows": 26201321,
+    "validBarcodeRows": 1958039,
+    "uniqueCatalogProducts": 431465,
+    "unmatchedBarcodeRows": 52173
+  },
+  "existingGtinsProtected": 331,
+  "completedAt": "2026-12-07T03:51:12.900Z"
+}

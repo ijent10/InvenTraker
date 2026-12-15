@@ -41,6 +41,8 @@ final class InventoryStateSyncService: InventoryStateSyncing {
     private var realtimeRefreshTask: Task<Void, Never>?
     private var pendingRealtimeRefreshScope: RefreshScope = []
     private var inFlightStoreRefreshKeys: Set<String> = []
+    private var canonicalStoreReferenceCache: [String: (path: String?, cachedAt: Date)] = [:]
+    private let canonicalStoreReferenceCacheTTL: TimeInterval = 300
     private var listeningOrganizationId: String?
     private var listeningStoreId: String?
     private var listeningDepartmentScope: Set<String> = []
@@ -57,11 +59,13 @@ final class InventoryStateSyncService: InventoryStateSyncing {
     private var realtimeBatchesListener: ListenerRegistration?
     private var realtimeOrdersListener: ListenerRegistration?
     private var realtimeToDoListener: ListenerRegistration?
+    private var realtimeTodoLegacyListener: ListenerRegistration?
     private var realtimeWasteListener: ListenerRegistration?
+    private var realtimeWasteRecordsListener: ListenerRegistration?
     #endif
     private var remoteImageCache: [String: Data] = [:]
     private var remoteImageCacheOrder: [String] = []
-    private let remoteImageCacheLimit = 48
+    private let remoteImageCacheLimit = 16
 
     private init() {}
 
@@ -81,6 +85,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
     ) {
 #if canImport(FirebaseFirestore)
         guard remoteSyncAvailable else { return }
+        guard isSyncableOrganizationId(organizationId) else { return }
         let normalizedDepartments = Set(
             allowedDepartments
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -89,7 +94,8 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         if listeningOrganizationId == organizationId, listeningStoreId == storeId,
            listeningDepartmentScope == normalizedDepartments,
            realtimeItemsListener != nil, realtimeVendorsListener != nil, realtimeBatchesListener != nil,
-           realtimeOrdersListener != nil, realtimeToDoListener != nil, realtimeWasteListener != nil {
+           realtimeOrdersListener != nil, realtimeToDoListener != nil, realtimeTodoLegacyListener != nil, realtimeWasteListener != nil,
+           realtimeWasteRecordsListener != nil {
             return
         }
 
@@ -171,8 +177,40 @@ final class InventoryStateSyncService: InventoryStateSyncing {
                     )
                 }
             }
+        realtimeTodoLegacyListener = Firestore.firestore()
+            .collectionGroup("todo")
+            .whereField("organizationId", isEqualTo: organizationId)
+            .whereField("storeId", isEqualTo: storeId)
+            .addSnapshotListener { [weak self] snapshot, error in
+                Task { @MainActor in
+                    guard self?.shouldProcessRealtimeSnapshot(snapshot: snapshot, error: error) == true else { return }
+                    self?.scheduleRealtimeRefresh(
+                        organizationId: organizationId,
+                        storeId: storeId,
+                        scope: .operational,
+                        allowedDepartments: normalizedDepartments,
+                        modelContext: modelContext
+                    )
+                }
+            }
         realtimeWasteListener = Firestore.firestore()
             .collectionGroup("waste")
+            .whereField("organizationId", isEqualTo: organizationId)
+            .whereField("storeId", isEqualTo: storeId)
+            .addSnapshotListener { [weak self] snapshot, error in
+                Task { @MainActor in
+                    guard self?.shouldProcessRealtimeSnapshot(snapshot: snapshot, error: error) == true else { return }
+                    self?.scheduleRealtimeRefresh(
+                        organizationId: organizationId,
+                        storeId: storeId,
+                        scope: .operational,
+                        allowedDepartments: normalizedDepartments,
+                        modelContext: modelContext
+                    )
+                }
+            }
+        realtimeWasteRecordsListener = Firestore.firestore()
+            .collectionGroup("wasteRecords")
             .whereField("organizationId", isEqualTo: organizationId)
             .whereField("storeId", isEqualTo: storeId)
             .addSnapshotListener { [weak self] snapshot, error in
@@ -197,13 +235,17 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         realtimeBatchesListener?.remove()
         realtimeOrdersListener?.remove()
         realtimeToDoListener?.remove()
+        realtimeTodoLegacyListener?.remove()
         realtimeWasteListener?.remove()
+        realtimeWasteRecordsListener?.remove()
         realtimeItemsListener = nil
         realtimeVendorsListener = nil
         realtimeBatchesListener = nil
         realtimeOrdersListener = nil
         realtimeToDoListener = nil
+        realtimeTodoLegacyListener = nil
         realtimeWasteListener = nil
+        realtimeWasteRecordsListener = nil
         realtimeRefreshTask?.cancel()
         realtimeRefreshTask = nil
         pendingRealtimeRefreshScope = []
@@ -211,10 +253,15 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         listeningStoreId = nil
         listeningDepartmentScope = []
         inFlightStoreRefreshKeys.removeAll(keepingCapacity: false)
+        canonicalStoreReferenceCache.removeAll(keepingCapacity: false)
         lastInventoryRefreshAt = .distantPast
         lastOperationalRefreshAt = .distantPast
         lastManualRefreshAtByStoreKey.removeAll(keepingCapacity: false)
 #endif
+        clearRemoteImageCache()
+    }
+
+    func trimTransientCaches() {
         clearRemoteImageCache()
     }
 
@@ -272,7 +319,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
     ) async -> Bool {
         guard remoteSyncAvailable else { return false }
         let normalizedOrganizationID = organizationId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedOrganizationID.isEmpty else { return false }
+        guard isSyncableOrganizationId(normalizedOrganizationID) else { return false }
         let normalizedStoreID = sanitizeStoreIdentifier(storeId)
         guard !normalizedStoreID.isEmpty else { return false }
         guard includeInventory || includeOperational else { return false }
@@ -323,6 +370,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
     ) async throws {
 #if canImport(FirebaseFirestore)
         guard remoteSyncAvailable else { return }
+        guard isSyncableOrganizationId(refs.organizationId) else { return }
         let db = Firestore.firestore()
         switch action {
         case .generateOrder(let payload):
@@ -350,6 +398,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
     func syncFullSnapshot(organizationId: String, modelContext: ModelContext) async throws {
 #if canImport(FirebaseFirestore)
         guard remoteSyncAvailable else { return }
+        guard isSyncableOrganizationId(organizationId) else { return }
         let db = Firestore.firestore()
 
         var itemDescriptor = FetchDescriptor<InventoryItem>(
@@ -436,6 +485,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         modelContext: ModelContext
     ) async throws {
         guard remoteSyncAvailable else { return }
+        guard isSyncableOrganizationId(organizationId) else { return }
         let db = Firestore.firestore()
 
         var productDescriptor = FetchDescriptor<ProductionProduct>(
@@ -510,6 +560,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         modelContext: ModelContext
     ) async -> Bool {
         guard remoteSyncAvailable else { return false }
+        guard isSyncableOrganizationId(organizationId) else { return false }
         let db = Firestore.firestore()
         let orgRef = db.collection("organizations").document(organizationId)
 
@@ -610,31 +661,40 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         modelContext: ModelContext
     ) async -> Bool {
         guard remoteSyncAvailable else { return false }
+        guard isSyncableOrganizationId(organizationId) else { return false }
         let db = Firestore.firestore()
         let orgRef = db.collection("organizations").document(organizationId)
         var didMerge = false
+        let localPendingSpotCheckItemIDs = pendingSpotCheckItemIDs(
+            organizationId: organizationId,
+            modelContext: modelContext
+        )
 
         let vendorSnapshot = try? await orgRef.collection("vendors").getDocuments()
         let itemSnapshot = try? await orgRef.collection("items").getDocuments()
 
+        let vendorDescriptor = FetchDescriptor<Vendor>(
+            predicate: #Predicate { $0.organizationId == organizationId }
+        )
+        let existingVendors = (try? modelContext.fetch(vendorDescriptor)) ?? []
         var vendorByBackendID: [String: Vendor] = [:]
         var vendorByUUID: [UUID: Vendor] = [:]
-        do {
-            let existingVendors = (try? modelContext.fetch(FetchDescriptor<Vendor>())) ?? []
-            for vendor in existingVendors where vendor.organizationId == organizationId {
-                if let backend = vendor.backendId, !backend.isEmpty {
-                    vendorByBackendID[backend] = vendor
-                }
-                vendorByUUID[vendor.id] = vendor
+        for vendor in existingVendors {
+            if let backend = vendor.backendId, !backend.isEmpty {
+                vendorByBackendID[backend] = vendor
             }
+            vendorByUUID[vendor.id] = vendor
         }
 
         if let vendorSnapshot {
+            var materializedRemoteVendorBackendIDs: Set<String> = []
+            var materializedRemoteVendorUUIDs: Set<UUID> = []
             for doc in vendorSnapshot.documents {
                 let data = doc.data()
                 let backendId = doc.documentID
                 let resolvedName = (data["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 guard !resolvedName.isEmpty else { continue }
+                materializedRemoteVendorBackendIDs.insert(backendId)
 
                 let resolvedID: UUID = {
                     if let idRaw = data["id"] as? String, let parsed = UUID(uuidString: idRaw) {
@@ -690,6 +750,21 @@ final class InventoryStateSyncService: InventoryStateSyncing {
                 }
                 vendorByUUID[vendor.id] = vendor
                 vendorByBackendID[backendId] = vendor
+                materializedRemoteVendorUUIDs.insert(vendor.id)
+            }
+
+            // Keep local vendor state aligned with Firestore by pruning org vendors that no longer exist remotely.
+            for vendor in existingVendors {
+                let backendId = (vendor.backendId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let matchesRemoteBackend = !backendId.isEmpty && materializedRemoteVendorBackendIDs.contains(backendId)
+                let matchesRemoteUUID = materializedRemoteVendorUUIDs.contains(vendor.id)
+                guard !matchesRemoteBackend, !matchesRemoteUUID else { continue }
+                modelContext.delete(vendor)
+                vendorByUUID.removeValue(forKey: vendor.id)
+                if !backendId.isEmpty {
+                    vendorByBackendID.removeValue(forKey: backendId)
+                }
+                didMerge = true
             }
         }
 
@@ -726,10 +801,13 @@ final class InventoryStateSyncService: InventoryStateSyncing {
             var explicitStoreAssignments: Set<String> = []
             if let storeOverrideSnapshot = try? await orgRef
                 .collection("storeItemOverrides")
-                .whereField("storeId", isEqualTo: normalizedStoreID)
                 .getDocuments() {
                 for overrideDoc in storeOverrideSnapshot.documents {
                     let overrideData = overrideDoc.data()
+                    let overrideStoreID = sanitizeStoreIdentifier((overrideData["storeId"] as? String) ?? "")
+                    if overrideStoreID != normalizedStoreID {
+                        continue
+                    }
                     if (overrideData["hidden"] as? Bool) == true {
                         continue
                     }
@@ -783,7 +861,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
 
             if let canonicalBatchSnapshot = try? await db.collectionGroup("inventoryBatches")
                 .whereField("organizationId", isEqualTo: organizationId)
-                .whereField("storeId", isEqualTo: storeId)
+                .whereField("storeId", isEqualTo: normalizedStoreID)
                 .getDocuments() {
                 mergeBatchDocuments(canonicalBatchSnapshot.documents)
             }
@@ -793,7 +871,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
             if !hasAnyBatchRows,
                let canonicalStoreRef = await resolveCanonicalStoreDocumentReference(
                 organizationId: organizationId,
-                storeId: storeId,
+                storeId: normalizedStoreID,
                 db: db
                ),
                let storeBatchSnapshot = try? await canonicalStoreRef
@@ -802,13 +880,16 @@ final class InventoryStateSyncService: InventoryStateSyncing {
                 mergeBatchDocuments(storeBatchSnapshot.documents)
             }
 
-            let existingItems = (try? modelContext.fetch(FetchDescriptor<InventoryItem>())) ?? []
+            let itemDescriptor = FetchDescriptor<InventoryItem>(
+                predicate: #Predicate { $0.organizationId == organizationId }
+            )
+            let existingItems = (try? modelContext.fetch(itemDescriptor)) ?? []
             var itemByBackendID: [String: InventoryItem] = [:]
             var itemByUUID: [UUID: InventoryItem] = [:]
             var itemByUPCAndStore: [String: InventoryItem] = [:]
-            for item in existingItems where item.organizationId == organizationId {
-                let scopedStore = item.storeId.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard scopedStore == storeId else { continue }
+            for item in existingItems {
+                let scopedStore = sanitizeStoreIdentifier(item.storeId)
+                guard scopedStore == normalizedStoreID else { continue }
                 if let backend = item.backendId, !backend.isEmpty {
                     itemByBackendID["\(backend)|\(scopedStore)"] = item
                 }
@@ -826,14 +907,8 @@ final class InventoryStateSyncService: InventoryStateSyncing {
 
                 let remoteStoreRaw = ((data["storeId"] as? String) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
+                let remoteStoreID = sanitizeStoreIdentifier(remoteStoreRaw)
                 var canonicalBatches = Array(canonicalBatchesByBackendID[backendId]?.values.map(\.data) ?? [])
-                let legacyTotalQuantity: Double = {
-                    if let value = data["totalQuantity"] as? Double { return value }
-                    if let value = data["totalQuantity"] as? Int { return Double(value) }
-                    if let value = data["totalQuantity"] as? NSNumber { return value.doubleValue }
-                    if let value = data["totalQuantity"] as? String, let parsed = Double(value) { return parsed }
-                    return 0
-                }()
 
                 // Legacy compatibility: older item docs may still carry embedded batches.
                 // Only use embedded batches when we can safely attribute them to the active store.
@@ -843,11 +918,12 @@ final class InventoryStateSyncService: InventoryStateSyncing {
                         let batchStore = (raw["storeId"] as? String)?
                             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         let resolvedStoreForBatch: String = {
-                            if !batchStore.isEmpty { return batchStore }
-                            if !remoteStoreRaw.isEmpty { return remoteStoreRaw }
+                            let normalizedBatchStore = sanitizeStoreIdentifier(batchStore)
+                            if !normalizedBatchStore.isEmpty { return normalizedBatchStore }
+                            if !remoteStoreID.isEmpty { return remoteStoreID }
                             return ""
                         }()
-                        guard !resolvedStoreForBatch.isEmpty, resolvedStoreForBatch == storeId else {
+                        guard !resolvedStoreForBatch.isEmpty, resolvedStoreForBatch == normalizedStoreID else {
                             return nil
                         }
                         var normalized = raw
@@ -870,10 +946,10 @@ final class InventoryStateSyncService: InventoryStateSyncing {
 
                 let hasStoreScopedQuantity = !canonicalBatches.isEmpty
                 let hasExplicitStoreAssignment = explicitStoreAssignments.contains(backendId)
-                if !remoteStoreRaw.isEmpty, remoteStoreRaw != storeId {
+                if !remoteStoreID.isEmpty, remoteStoreID != normalizedStoreID {
                     continue
                 }
-                let resolvedRemoteStore = remoteStoreRaw.isEmpty ? storeId : remoteStoreRaw
+                let resolvedRemoteStore = remoteStoreID.isEmpty ? normalizedStoreID : remoteStoreID
 
                 if !allowedDepartments.isEmpty {
                     let remoteDepartmentCandidates = [
@@ -909,7 +985,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
                     itemByBackendID[backendLookupKey] ??
                     itemByUUID[resolvedID] ??
                     (upcLookupKey.flatMap { itemByUPCAndStore[$0] })
-                let shouldMaterializeForStore = !remoteStoreRaw.isEmpty || hasStoreScopedQuantity || hasExplicitStoreAssignment
+                let shouldMaterializeForStore = !remoteStoreID.isEmpty || hasStoreScopedQuantity || hasExplicitStoreAssignment
                 guard shouldMaterializeForStore else { continue }
                 let item: InventoryItem
                 var itemChanged = false
@@ -938,6 +1014,10 @@ final class InventoryStateSyncService: InventoryStateSyncing {
                 let hasRemoteImagePointer = data["thumbnailBase64"] != nil ||
                     data["photoUrl"] != nil ||
                     (data["pictures"] as? [Any]) != nil
+                if item.storeId != resolvedRemoteStore {
+                    item.storeId = resolvedRemoteStore
+                    itemChanged = true
+                }
                 if
                     !itemChanged,
                     remoteRevision <= item.revision,
@@ -952,8 +1032,6 @@ final class InventoryStateSyncService: InventoryStateSyncing {
 
                 if item.name != resolvedName { item.name = resolvedName; itemChanged = true }
                 if item.organizationId != organizationId { item.organizationId = organizationId; itemChanged = true }
-                let resolvedStore = resolvedRemoteStore
-                if item.storeId != resolvedStore { item.storeId = resolvedStore; itemChanged = true }
                 if item.backendId != backendId { item.backendId = backendId; itemChanged = true }
 
                 let remoteUPC = resolvedUPC
@@ -1143,7 +1221,11 @@ final class InventoryStateSyncService: InventoryStateSyncing {
 
                 let scopedBatches: [[String: Any]] = canonicalBatches
 
-                if batchesDiffer(local: item.batches, remote: scopedBatches) {
+                let hasPendingSpotCheck = localPendingSpotCheckItemIDs.contains(item.id)
+                if hasPendingSpotCheck {
+                    // Keep local spot-check quantities while outbound sync is pending/failed.
+                    // Without this, stale remote snapshots can overwrite freshly counted stock.
+                } else if batchesDiffer(local: item.batches, remote: scopedBatches) {
                     item.batches.removeAll(keepingCapacity: true)
                     for batchData in scopedBatches {
                         let quantity = batchData["quantity"] as? Double ?? 0
@@ -1186,13 +1268,8 @@ final class InventoryStateSyncService: InventoryStateSyncing {
 
                 if hasRemoteImagePointer || item.pictures.isEmpty {
                     if let remoteImage = await resolveRemoteImageData(data: data, cacheKey: "\(organizationId)|\(backendId)") {
-                        let optimized = ImagePipeline.optimizedPhotoData(
-                            from: remoteImage,
-                            maxDimension: 960,
-                            maxBytes: 260_000
-                        )
-                        if item.pictures.first != optimized {
-                            item.pictures = [optimized]
+                        if item.pictures.first != remoteImage {
+                            item.pictures = [remoteImage]
                             itemChanged = true
                         }
                     }
@@ -1212,7 +1289,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
 
             let scopedExistingItems = existingItems.filter { item in
                 item.organizationId == organizationId &&
-                item.storeId.trimmingCharacters(in: .whitespacesAndNewlines) == storeId
+                sanitizeStoreIdentifier(item.storeId) == normalizedStoreID
             }
             for item in scopedExistingItems {
                 let backendId = (item.backendId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1246,6 +1323,10 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         let normalizedStoreId = sanitizeStoreIdentifier(storeId)
         let normalizedScopedStoreId = normalizedStoreId
         guard !normalizedScopedStoreId.isEmpty else { return false }
+        let localPendingSpotCheckItemIDs = pendingSpotCheckItemIDs(
+            organizationId: organizationId,
+            modelContext: modelContext
+        )
         var mergedBatchDocs: [QueryDocumentSnapshot] = []
 
         if let scopedBatches = try? await db.collectionGroup("inventoryBatches")
@@ -1269,10 +1350,13 @@ final class InventoryStateSyncService: InventoryStateSyncing {
 
         guard !mergedBatchDocs.isEmpty else { return false }
 
-        let existingItems = (try? modelContext.fetch(FetchDescriptor<InventoryItem>())) ?? []
+        let itemDescriptor = FetchDescriptor<InventoryItem>(
+            predicate: #Predicate { $0.organizationId == organizationId }
+        )
+        let existingItems = (try? modelContext.fetch(itemDescriptor)) ?? []
         var itemsByBackendId: [String: InventoryItem] = [:]
         var itemsByUUID: [UUID: InventoryItem] = [:]
-        for item in existingItems where item.organizationId == organizationId {
+        for item in existingItems {
             let itemStore = item.storeId.trimmingCharacters(in: .whitespacesAndNewlines)
             guard sanitizeStoreIdentifier(itemStore) == normalizedScopedStoreId else { continue }
             if let backendId = item.backendId?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1355,7 +1439,10 @@ final class InventoryStateSyncService: InventoryStateSyncing {
                 didMerge = true
             }
 
-            if batchesDiffer(local: item.batches, remote: remoteBatches) {
+            let hasPendingSpotCheck = localPendingSpotCheckItemIDs.contains(item.id)
+            if hasPendingSpotCheck {
+                // Preserve local counts until spot-check sync settles.
+            } else if batchesDiffer(local: item.batches, remote: remoteBatches) {
                 item.batches.removeAll(keepingCapacity: true)
                 for batchData in remoteBatches {
                     let quantity = batchData["quantity"] as? Double ?? 0
@@ -1398,12 +1485,48 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         return didMerge
     }
 
+    private func pendingSpotCheckItemIDs(
+        organizationId: String,
+        modelContext: ModelContext
+    ) -> Set<UUID> {
+        var descriptor = FetchDescriptor<PendingSyncAction>(
+            predicate: #Predicate {
+                $0.organizationId == organizationId &&
+                $0.actionTypeRaw == "spot_check_set_count" &&
+                $0.statusRaw != "synced"
+            }
+        )
+        descriptor.fetchLimit = 500
+        let pendingActions = (try? modelContext.fetch(descriptor)) ?? []
+        guard !pendingActions.isEmpty else { return [] }
+
+        let decoder = JSONDecoder()
+        var itemIDs: Set<UUID> = []
+        for action in pendingActions {
+            if let payload = try? decoder.decode(ActionPayload.self, from: action.payloadData),
+               case let .spotCheckSetCount(spotCheckPayload) = payload,
+               let itemID = UUID(uuidString: spotCheckPayload.itemId)
+            {
+                itemIDs.insert(itemID)
+                continue
+            }
+            if let refs = try? decoder.decode(AuditObjectRefs.self, from: action.refsData),
+               let itemIDRaw = refs.itemId,
+               let itemID = UUID(uuidString: itemIDRaw)
+            {
+                itemIDs.insert(itemID)
+            }
+        }
+        return itemIDs
+    }
+
     func pullOperationalCacheFromRemote(
         organizationId: String,
         storeId: String,
         modelContext: ModelContext
     ) async -> Bool {
         guard remoteSyncAvailable else { return false }
+        guard isSyncableOrganizationId(organizationId) else { return false }
         let normalizedStoreID = sanitizeStoreIdentifier(storeId)
         guard !normalizedStoreID.isEmpty else { return false }
 
@@ -1482,13 +1605,14 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         }
 
         let orgRef = db.collection("organizations").document(organizationId)
+        let canonicalStoreRef = await resolveCanonicalStoreDocumentReference(
+            organizationId: organizationId,
+            storeId: normalizedStoreID,
+            db: db
+        )
 
         for collectionName in collectionNames {
-            if let storeRef = await resolveCanonicalStoreDocumentReference(
-                organizationId: organizationId,
-                storeId: normalizedStoreID,
-                db: db
-            ),
+            if let storeRef = canonicalStoreRef,
                let nestedSnapshot = try? await storeRef
                 .collection(collectionName)
                 .getDocuments() {
@@ -1955,6 +2079,30 @@ final class InventoryStateSyncService: InventoryStateSyncing {
     ) async -> DocumentReference? {
         let normalizedStoreID = sanitizeStoreIdentifier(storeId)
         guard !normalizedStoreID.isEmpty else { return nil }
+        let cacheKey = "\(organizationId)|\(normalizedStoreID)"
+        let now = Date()
+
+        if let cached = canonicalStoreReferenceCache[cacheKey],
+           now.timeIntervalSince(cached.cachedAt) <= canonicalStoreReferenceCacheTTL {
+            if let path = cached.path {
+                return db.document(path)
+            }
+            return nil
+        }
+
+        if let groupedSnapshot = try? await db.collectionGroup("stores")
+            .whereField("organizationId", isEqualTo: organizationId)
+            .whereField(FieldPath.documentID(), isEqualTo: normalizedStoreID)
+            .limit(to: 8)
+            .getDocuments(),
+           !groupedSnapshot.documents.isEmpty {
+            let preferred = groupedSnapshot.documents.first {
+                let path = $0.reference.path
+                return path.contains("/regions/") && path.contains("/districts/")
+            } ?? groupedSnapshot.documents[0]
+            canonicalStoreReferenceCache[cacheKey] = (path: preferred.reference.path, cachedAt: now)
+            return preferred.reference
+        }
 
         // Fallback: explicitly walk regions -> districts to find canonical store placement.
         let orgRef = db.collection("organizations").document(organizationId)
@@ -1964,6 +2112,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
                     for districtDoc in districtsSnapshot.documents {
                         let storeRef = districtDoc.reference.collection("stores").document(normalizedStoreID)
                         if let storeDoc = try? await storeRef.getDocument(), storeDoc.exists {
+                            canonicalStoreReferenceCache[cacheKey] = (path: storeRef.path, cachedAt: now)
                             return storeRef
                         }
                     }
@@ -1977,9 +2126,11 @@ final class InventoryStateSyncService: InventoryStateSyncing {
             .collection("stores")
             .document(normalizedStoreID)
         if let legacyStoreDoc = try? await legacyStoreRef.getDocument(), legacyStoreDoc.exists {
+            canonicalStoreReferenceCache[cacheKey] = (path: legacyStoreRef.path, cachedAt: now)
             return legacyStoreRef
         }
 
+        canonicalStoreReferenceCache[cacheKey] = (path: nil, cachedAt: now)
         return nil
     }
 
@@ -2011,6 +2162,12 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         return trimmed
     }
 
+    private func isSyncableOrganizationId(_ rawOrganizationId: String) -> Bool {
+        let normalized = rawOrganizationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return false }
+        return normalized.lowercased() != "local-default"
+    }
+
     private func upsertStoreBatches(
         for item: InventoryItem,
         organizationId: String,
@@ -2032,6 +2189,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         let existingById = Dictionary(uniqueKeysWithValues: existingSnapshot.documents.map { ($0.documentID, $0) })
 
         var keepIDs = Set<String>()
+        var rowsToUpsert: [(id: String, payload: [String: Any])] = []
         for batch in item.batches {
             let batchStore = batch.storeId.trimmingCharacters(in: .whitespacesAndNewlines)
             if !batchStore.isEmpty && batchStore != storeId { continue }
@@ -2067,7 +2225,7 @@ final class InventoryStateSyncService: InventoryStateSyncing {
                 "lastSyncedAt": Date()
             ])
 
-            try await baseRef.document(backendID).setData(payload, merge: true)
+            rowsToUpsert.append((id: backendID, payload: payload))
             if batch.backendId != backendID {
                 batch.backendId = backendID
             }
@@ -2076,12 +2234,35 @@ final class InventoryStateSyncService: InventoryStateSyncing {
             }
         }
 
+        var batchWriter = db.batch()
+        var operationCount = 0
+
+        func commitIfNeeded() async throws {
+            guard operationCount >= 400 else { return }
+            try await batchWriter.commit()
+            batchWriter = db.batch()
+            operationCount = 0
+        }
+
+        for row in rowsToUpsert {
+            batchWriter.setData(row.payload, forDocument: baseRef.document(row.id), merge: true)
+            operationCount += 1
+            try await commitIfNeeded()
+        }
+
         for doc in existingById.values where !keepIDs.contains(doc.documentID) {
-            try await doc.reference.delete()
+            batchWriter.deleteDocument(doc.reference)
+            operationCount += 1
+            try await commitIfNeeded()
+        }
+
+        if operationCount > 0 {
+            try await batchWriter.commit()
         }
     }
 
     private func upsert(order: OrderItem, organizationId: String, db: Firestore) async throws {
+        let normalizedStoreID = sanitizeStoreIdentifier(order.storeId)
         let ref = db.collection("organizations")
             .document(organizationId)
             .collection("orders")
@@ -2111,9 +2292,21 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         ])
 
         try await ref.setData(data, merge: true)
+        if !normalizedStoreID.isEmpty,
+           let storeRef = await resolveCanonicalStoreDocumentReference(
+            organizationId: organizationId,
+            storeId: normalizedStoreID,
+            db: db
+           ) {
+            try await storeRef
+                .collection("orders")
+                .document(order.id.uuidString)
+                .setData(data, merge: true)
+        }
     }
 
     private func upsert(todo: ToDoItem, organizationId: String, db: Firestore) async throws {
+        let normalizedStoreID = sanitizeStoreIdentifier(todo.storeId)
         let ref = db.collection("organizations")
             .document(organizationId)
             .collection("toDo")
@@ -2146,9 +2339,25 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         ])
 
         try await ref.setData(data, merge: true)
+        if !normalizedStoreID.isEmpty,
+           let storeRef = await resolveCanonicalStoreDocumentReference(
+            organizationId: organizationId,
+            storeId: normalizedStoreID,
+            db: db
+           ) {
+            let canonicalRef = storeRef
+                .collection("toDo")
+                .document(todo.id.uuidString)
+            try await canonicalRef.setData(data, merge: true)
+            try await storeRef
+                .collection("todo")
+                .document(todo.id.uuidString)
+                .setData(data, merge: true)
+        }
     }
 
     private func upsert(waste: WasteEntry, organizationId: String, db: Firestore) async throws {
+        let normalizedStoreID = sanitizeStoreIdentifier(waste.storeId)
         let ref = db.collection("organizations")
             .document(organizationId)
             .collection("waste")
@@ -2165,6 +2374,8 @@ final class InventoryStateSyncService: InventoryStateSyncing {
             "displayWasteType": waste.displayWasteType,
             "customTypeName": waste.customTypeName,
             "date": waste.date,
+            "createdAt": waste.date,
+            "updatedAt": Date(),
             "notes": waste.notes,
             "itemPriceSnapshot": waste.itemPriceSnapshot,
             "includeInInsights": waste.includeInInsights,
@@ -2176,6 +2387,21 @@ final class InventoryStateSyncService: InventoryStateSyncing {
         ])
 
         try await ref.setData(data, merge: true)
+        if !normalizedStoreID.isEmpty,
+           let storeRef = await resolveCanonicalStoreDocumentReference(
+            organizationId: organizationId,
+            storeId: normalizedStoreID,
+            db: db
+           ) {
+            let canonicalRef = storeRef
+                .collection("wasteRecords")
+                .document(waste.id.uuidString)
+            try await canonicalRef.setData(data, merge: true)
+            try await storeRef
+                .collection("waste")
+                .document(waste.id.uuidString)
+                .setData(data, merge: true)
+        }
     }
 
     private func upsert(

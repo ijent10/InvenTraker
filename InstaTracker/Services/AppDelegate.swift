@@ -20,5 +20,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         print("APNs registration failed: \(error.localizedDescription)")
     }
+
+    func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        ImagePipeline.clearThumbnailCache()
+        Task { @MainActor in
+            InventoryStateSyncService.shared.trimTransientCaches()
+        }
+    }
 }
 #endif

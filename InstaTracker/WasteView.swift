@@ -455,6 +455,7 @@ struct WasteEntryView: View {
             )
             let refs = AuditObjectRefs(
                 organizationId: organizationId,
+                storeId: item.storeId,
                 itemId: item.id.uuidString,
                 orderId: nil,
                 batchIds: item.batches.map { $0.id.uuidString }

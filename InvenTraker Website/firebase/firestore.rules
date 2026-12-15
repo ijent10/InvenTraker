@@ -1,6 +1,17 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    match /friendships/{document=**} { allow read, write: if false; }
+    match /friendInvites/{document=**} { allow read, write: if false; }
+    match /socialProfiles/{document=**} { allow read, write: if false; }
+    match /householdSharedPantries/{document=**} { allow read, write: if false; }
+    match /gameProgressEvents/{document=**} { allow read, write: if false; }
+    match /householdScores/{document=**} { allow read, write: if false; }
+    match /sharedHouseholds/{document=**} { allow read, write: if false; }
+    match /householdInvites/{document=**} { allow read, write: if false; }
+    match /retailLocations/{document=**} { allow read, write: if false; }
+    match /retailReceiptAliases/{document=**} { allow read, write: if false; }
+    match /shoppingProfiles/{document=**} { allow read, write: if false; }
     function signedIn() {
       return request.auth != null;
     }
@@ -353,6 +364,10 @@ service cloud.firestore {
       }
 
       match /stores/{storeId} {
+        match /communityPriceSignals/{barcode} {
+          allow read: if canUseOrgData(orgId) && hasStore(orgId, storeId);
+          allow create, update, delete: if false;
+        }
         allow read: if inOrg(orgId);
         allow create, update, delete: if managerPlus(orgId);
 
@@ -372,6 +387,11 @@ service cloud.firestore {
           allow create, update, delete: if canUseOrgData(orgId) && hasStore(orgId, storeId);
         }
 
+        match /waste/{wasteId} {
+          allow read: if canUseOrgData(orgId) && hasStore(orgId, storeId);
+          allow create, update, delete: if canUseOrgData(orgId) && hasStore(orgId, storeId);
+        }
+
         match /orders/{orderId} {
           allow read: if canUseOrgData(orgId) && hasStore(orgId, storeId);
           allow create, update, delete: if canUseOrgData(orgId) && hasStore(orgId, storeId);
@@ -383,6 +403,11 @@ service cloud.firestore {
         }
 
         match /toDo/{todoId} {
+          allow read: if canUseOrgData(orgId) && hasStore(orgId, storeId);
+          allow create, update, delete: if canUseOrgData(orgId) && hasStore(orgId, storeId);
+        }
+
+        match /todo/{todoId} {
           allow read: if canUseOrgData(orgId) && hasStore(orgId, storeId);
           allow create, update, delete: if canUseOrgData(orgId) && hasStore(orgId, storeId);
         }
@@ -414,6 +439,12 @@ service cloud.firestore {
         allow delete: if canUseOrgData(orgId) && dataInAllowedStore(orgId, resource.data);
       }
 
+      match /wasteRecords/{rowId} {
+        allow read: if canUseOrgData(orgId) && dataInAllowedStore(orgId, resource.data);
+        allow create, update: if canUseOrgData(orgId) && dataInAllowedStore(orgId, request.resource.data);
+        allow delete: if canUseOrgData(orgId) && dataInAllowedStore(orgId, resource.data);
+      }
+
       match /orders/{rowId} {
         allow read: if canUseOrgData(orgId) && dataInAllowedStore(orgId, resource.data);
         allow create, update: if canUseOrgData(orgId) && dataInAllowedStore(orgId, request.resource.data);
@@ -421,6 +452,12 @@ service cloud.firestore {
       }
 
       match /toDo/{rowId} {
+        allow read: if canUseOrgData(orgId) && dataInAllowedStore(orgId, resource.data);
+        allow create, update: if canUseOrgData(orgId) && dataInAllowedStore(orgId, request.resource.data);
+        allow delete: if canUseOrgData(orgId) && dataInAllowedStore(orgId, resource.data);
+      }
+
+      match /todo/{rowId} {
         allow read: if canUseOrgData(orgId) && dataInAllowedStore(orgId, resource.data);
         allow create, update: if canUseOrgData(orgId) && dataInAllowedStore(orgId, request.resource.data);
         allow delete: if canUseOrgData(orgId) && dataInAllowedStore(orgId, resource.data);
@@ -493,6 +530,10 @@ service cloud.firestore {
           allow create, update, delete: if managerPlus(orgId);
 
           match /stores/{storeId} {
+        match /communityPriceSignals/{barcode} {
+          allow read: if canUseOrgData(orgId) && hasStore(orgId, storeId);
+          allow create, update, delete: if false;
+        }
             allow read: if inOrg(orgId);
             allow create, update, delete: if managerPlus(orgId);
 
@@ -521,6 +562,11 @@ service cloud.firestore {
               allow create, update, delete: if canUseOrgData(orgId) && hasStore(orgId, storeId);
             }
 
+            match /waste/{wasteId} {
+              allow read: if canUseOrgData(orgId) && hasStore(orgId, storeId);
+              allow create, update, delete: if canUseOrgData(orgId) && hasStore(orgId, storeId);
+            }
+
             match /orders/{orderId} {
               allow read: if canUseOrgData(orgId) && hasStore(orgId, storeId);
               allow create, update, delete: if canUseOrgData(orgId) && hasStore(orgId, storeId);
@@ -532,6 +578,11 @@ service cloud.firestore {
             }
 
             match /toDo/{todoId} {
+              allow read: if canUseOrgData(orgId) && hasStore(orgId, storeId);
+              allow create, update, delete: if canUseOrgData(orgId) && hasStore(orgId, storeId);
+            }
+
+            match /todo/{todoId} {
               allow read: if canUseOrgData(orgId) && hasStore(orgId, storeId);
               allow create, update, delete: if canUseOrgData(orgId) && hasStore(orgId, storeId);
             }

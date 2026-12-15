@@ -109,8 +109,12 @@ struct ItemDetailView: View {
                 // Basic Info
                 basicInfoSection
 
+                customAttributesSection
+
                 // Placement
-                placementSection
+                if isEditing || item.hasPlacementDetails {
+                    placementSection
+                }
 
                 // Packaging
                 packagingSection
@@ -119,7 +123,9 @@ struct ItemDetailView: View {
                 stockSection
                 
                 // Vendor & Ordering
-                vendorSection
+                if isEditing || item.hasVendorOrderingDetails {
+                    vendorSection
+                }
                 
                 if canAdjustInventory {
                     // Actions (Archive, Sale)
@@ -332,8 +338,9 @@ struct ItemDetailView: View {
                 }
             }
             
-            // Tags display
-            tagsView
+            if isEditing || !item.tags.isEmpty {
+                tagsView
+            }
         }
         .padding()
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -370,7 +377,7 @@ struct ItemDetailView: View {
                         .clipShape(Capsule())
                     }
                 }
-            } else {
+            } else if isEditing {
                 Text("No tags")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -406,6 +413,37 @@ struct ItemDetailView: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
+        }
+    }
+
+    private var customAttributesSection: some View {
+        Group {
+            if item.hasCustomMetadata {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Notes & Custom Fields")
+                        .font(.headline)
+
+                    let notes = item.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !notes.isEmpty {
+                        Text(notes)
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    if item.restockMaxQuantity > 0 {
+                        InfoRow(
+                            label: "Restock Floor Max",
+                            value: settings.formattedQuantityForDisplay(item.restockMaxQuantity, item: item)
+                        )
+                    }
+
+                    ForEach(item.customFields) { field in
+                        InfoRow(label: field.label, value: field.value)
+                    }
+                }
+                .padding()
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
     }
@@ -470,8 +508,14 @@ struct ItemDetailView: View {
                     }
                 }
             } else {
-                InfoRow(label: "Department", value: item.department ?? "None")
-                InfoRow(label: "Location", value: item.departmentLocation ?? "None")
+                if let department = item.department?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !department.isEmpty {
+                    InfoRow(label: "Department", value: department)
+                }
+                if let location = item.departmentLocation?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !location.isEmpty {
+                    InfoRow(label: "Location", value: location)
+                }
             }
         }
         .padding()
@@ -693,15 +737,28 @@ struct ItemDetailView: View {
                     }
                 }
             } else {
-                InfoRow(label: "Vendor", value: item.vendor?.name ?? "None")
-                InfoRow(label: "Unit", value: item.unit.rawValue)
-                InfoRow(label: "Min Quantity", value: "\(item.minimumQuantity.formattedQuantity()) \(item.unit.rawValue)")
-                InfoRow(label: "Qty per Box", value: "\(item.quantityPerBox)")
-                InfoRow(label: displayPriceLabel, value: "$\(String(format: "%.2f", item.price))")
-                InfoRow(
-                    label: "Default Expiration (Source)",
-                    value: item.hasExpiration ? "\(item.effectiveDefaultExpiration) days" : "No expiration"
-                )
+                if let vendorName = item.vendor?.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !vendorName.isEmpty {
+                    InfoRow(label: "Vendor", value: vendorName)
+                }
+                if item.unit != .pieces {
+                    InfoRow(label: "Unit", value: item.unit.rawValue)
+                }
+                if item.minimumQuantity > 0 {
+                    InfoRow(label: "Min Quantity", value: "\(item.minimumQuantity.formattedQuantity()) \(item.unit.rawValue)")
+                }
+                if item.quantityPerBox > 1 {
+                    InfoRow(label: "Qty per Box", value: "\(item.quantityPerBox)")
+                }
+                if item.price > 0 {
+                    InfoRow(label: displayPriceLabel, value: "$\(String(format: "%.2f", item.price))")
+                }
+                if item.hasExpiration {
+                    InfoRow(
+                        label: "Default Expiration (Source)",
+                        value: "\(item.effectiveDefaultExpiration) days"
+                    )
+                }
                 if item.rewrapsWithUniqueBarcode {
                     InfoRow(
                         label: "Default Expiration (Packed)",

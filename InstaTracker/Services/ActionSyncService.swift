@@ -16,7 +16,9 @@ final class ActionSyncService {
     private var autoSyncOrganizationId: String?
     private var networkAvailable = true
     private var lastSnapshotSyncByOrg: [String: Date] = [:]
+    private var lastRemoteRefreshAtByScopeKey: [String: Date] = [:]
     private let snapshotSyncInterval: TimeInterval = 600
+    private let postActionRefreshMinInterval: TimeInterval = 1.5
 
 #if canImport(Network)
     private var monitor: NWPathMonitor?
@@ -103,6 +105,9 @@ final class ActionSyncService {
         if stateSyncer.remoteSyncAvailable && !networkAvailable {
             return
         }
+        guard isSyncableOrganizationId(refs.organizationId) else {
+            return
+        }
         await flushPendingActions(organizationId: refs.organizationId, modelContext: modelContext)
     }
 
@@ -120,6 +125,9 @@ final class ActionSyncService {
         organizationId: String,
         modelContext: ModelContext
     ) async {
+        guard isSyncableOrganizationId(organizationId) else {
+            return
+        }
         if stateSyncer.remoteSyncAvailable && !networkAvailable {
             return
         }
@@ -161,6 +169,11 @@ final class ActionSyncService {
 
                 pending.status = .synced
                 pending.lastError = nil
+                await refreshRemoteScopeAfterSuccessfulAction(
+                    action: action,
+                    refs: refs,
+                    modelContext: modelContext
+                )
             } catch {
                 pending.retryCount += 1
                 let message = error.localizedDescription
@@ -182,7 +195,7 @@ final class ActionSyncService {
         modelContext: ModelContext,
         force: Bool
     ) async {
-        guard let organizationId, !organizationId.isEmpty else { return }
+        guard let organizationId, isSyncableOrganizationId(organizationId) else { return }
         if stateSyncer.remoteSyncAvailable && !networkAvailable {
             return
         }
@@ -207,6 +220,70 @@ final class ActionSyncService {
         } catch {
             // Keep outbox actions pending; snapshot sync will retry on next cycle.
         }
+    }
+
+    private func refreshRemoteScopeAfterSuccessfulAction(
+        action: ActionPayload,
+        refs: AuditObjectRefs,
+        modelContext: ModelContext
+    ) async {
+        guard let stateSyncService = stateSyncer as? InventoryStateSyncService else { return }
+        guard isSyncableOrganizationId(refs.organizationId) else { return }
+
+        let scopedStore = normalizedStoreIdentifier(
+            refs.storeId ?? AppSettings.shared.normalizedActiveStoreID
+        )
+        guard !scopedStore.isEmpty else { return }
+
+        let (includeInventory, includeOperational): (Bool, Bool) = {
+            switch action {
+            case .spotCheckSetCount, .receiveInventory, .wasteRecorded:
+                return (true, true)
+            case .receiveOrderLine, .completeOrder, .generateOrder:
+                return (false, true)
+            case .migrationImport:
+                return (true, true)
+            }
+        }()
+
+        let refreshKey = "\(refs.organizationId)|\(scopedStore)|\(includeInventory)|\(includeOperational)"
+        let now = Date()
+        if let lastRefresh = lastRemoteRefreshAtByScopeKey[refreshKey],
+           now.timeIntervalSince(lastRefresh) < postActionRefreshMinInterval {
+            return
+        }
+
+        _ = await stateSyncService.refreshStoreScopeFromRemote(
+            organizationId: refs.organizationId,
+            storeId: scopedStore,
+            allowedDepartments: [],
+            modelContext: modelContext,
+            includeInventory: includeInventory,
+            includeOperational: includeOperational,
+            force: false
+        )
+        lastRemoteRefreshAtByScopeKey[refreshKey] = Date()
+    }
+
+    private func isSyncableOrganizationId(_ rawOrganizationId: String?) -> Bool {
+        guard let rawOrganizationId else { return false }
+        let normalized = rawOrganizationId
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return false }
+        return normalized.lowercased() != "local-default"
+    }
+
+    private func normalizedStoreIdentifier(_ rawStoreId: String) -> String {
+        let trimmed = rawStoreId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains("/") {
+            return trimmed
+                .split(separator: "/")
+                .map(String.init)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .last(where: { !$0.isEmpty }) ?? ""
+        }
+        return trimmed
     }
 
     private func startNetworkMonitorIfNeeded() {

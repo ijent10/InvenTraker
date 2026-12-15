@@ -10,15 +10,15 @@ final class NotificationManager {
     private init() {}
     
     func syncNotifications(settings: AppSettings, items: [InventoryItem], vendors: [Vendor]) {
-        let payload = buildPayload(settings: settings, items: items, vendors: vendors)
-
-        if !payload.notificationsEnabled {
+        guard settings.notificationsEnabled else {
             if lastPayloadFingerprint != nil {
                 clearManagedNotifications()
             }
             lastPayloadFingerprint = nil
             return
         }
+
+        let payload = buildPayload(settings: settings, items: items, vendors: vendors)
 
         let fingerprint = payload.fingerprint
         if lastPayloadFingerprint == fingerprint {
@@ -46,7 +46,9 @@ final class NotificationManager {
     }
     
     private func buildPayload(settings: AppSettings, items: [InventoryItem], vendors: [Vendor]) -> NotificationPayload {
-        let lowStockCount = items.filter { $0.totalQuantity < $0.minimumQuantity }.count
+        let lowStockCount = settings.lowStockNotifications
+            ? items.filter { $0.totalQuantity < $0.minimumQuantity }.count
+            : 0
         let expiringCount = items.filter { item in
             item.batches.contains { batch in
                 let days = Calendar.current.dateComponents([.day], from: Date(), to: batch.expirationDate).day ?? 999
@@ -54,7 +56,7 @@ final class NotificationManager {
             }
         }.count
         
-        let reminders: [VendorReminderSnapshot] = vendors.compactMap { vendor in
+        let reminders: [VendorReminderSnapshot] = settings.orderDayReminders ? vendors.compactMap { vendor in
             guard vendor.isActive, !vendor.orderDays.isEmpty else { return nil }
             let start = vendor.orderWindowStart ?? Self.defaultTime(hour: 6, minute: 0)
             return VendorReminderSnapshot(
@@ -65,7 +67,7 @@ final class NotificationManager {
                 startMinute: Calendar.current.component(.minute, from: start),
                 orderWindowEndText: vendor.orderWindowEnd?.formatted(date: .omitted, time: .shortened)
             )
-        }
+        } : []
         
         return NotificationPayload(
             notificationsEnabled: settings.notificationsEnabled,

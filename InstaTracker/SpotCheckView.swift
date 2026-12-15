@@ -723,12 +723,25 @@ struct SpotCheckView: View {
         drafts: [CountedBatchDraft],
         stockArea: StockArea
     ) {
+        let scopedStoreID = resolvedStoreID(for: item)
+        if !scopedStoreID.isEmpty &&
+            item.storeId.trimmingCharacters(in: .whitespacesAndNewlines) != scopedStoreID
+        {
+            item.storeId = scopedStoreID
+        }
         let previousTotal = item.totalQuantity
         let validDrafts = drafts.filter { $0.quantity > 0 }
         let calendar = Calendar.current
 
         if stockArea == .backOfHouse {
             let existingFront = item.batches.filter { $0.stockArea == .frontOfHouse }
+            if !scopedStoreID.isEmpty {
+                existingFront.forEach { batch in
+                    if batch.storeId.trimmingCharacters(in: .whitespacesAndNewlines) != scopedStoreID {
+                        batch.storeId = scopedStoreID
+                    }
+                }
+            }
             item.batches = existingFront
             for draft in validDrafts {
                 let batch = Batch(
@@ -740,7 +753,7 @@ struct SpotCheckView: View {
                     reworkCount: draft.reworkCount,
                     stockArea: .backOfHouse,
                     organizationId: item.organizationId,
-                    storeId: item.storeId
+                    storeId: scopedStoreID
                 )
                 batch.item = item
                 item.batches.append(batch)
@@ -779,12 +792,20 @@ struct SpotCheckView: View {
                     reworkCount: draft.reworkCount,
                     stockArea: .frontOfHouse,
                     organizationId: item.organizationId,
-                    storeId: item.storeId
+                    storeId: scopedStoreID
                 )
                 frontBatch.item = item
                 item.batches.append(frontBatch)
             }
             item.batches.removeAll { $0.quantity <= 0 }
+        }
+
+        if !scopedStoreID.isEmpty {
+            item.batches.forEach { batch in
+                if batch.storeId.trimmingCharacters(in: .whitespacesAndNewlines) != scopedStoreID {
+                    batch.storeId = scopedStoreID
+                }
+            }
         }
 
         item.lastModified = Date()
@@ -794,7 +815,7 @@ struct SpotCheckView: View {
         modelContext.insert(
             SpotCheckInsightAction(
                 organizationId: item.organizationId,
-                storeId: item.storeId,
+                storeId: scopedStoreID,
                 itemIDSnapshot: item.id,
                 itemNameSnapshot: item.name,
                 itemPriceSnapshot: item.price,
@@ -814,6 +835,7 @@ struct SpotCheckView: View {
             )
             let refs = AuditObjectRefs(
                 organizationId: organizationId,
+                storeId: item.storeId,
                 itemId: item.id.uuidString,
                 orderId: nil,
                 batchIds: item.batches.map { $0.id.uuidString }
@@ -828,6 +850,14 @@ struct SpotCheckView: View {
                 )
             }
         }
+    }
+
+    private func resolvedStoreID(for item: InventoryItem) -> String {
+        let itemStoreID = item.storeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !itemStoreID.isEmpty {
+            return itemStoreID
+        }
+        return settings.normalizedActiveStoreID.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func exportSpotCheck(for vendor: Vendor?) {
@@ -1153,6 +1183,12 @@ struct SpotCheckCountView: View {
         guard !isSaving else { return }
         guard canSpotCheck else { return }
         isSaving = true
+        let scopedStoreID = resolvedStoreID()
+        if !scopedStoreID.isEmpty &&
+            item.storeId.trimmingCharacters(in: .whitespacesAndNewlines) != scopedStoreID
+        {
+            item.storeId = scopedStoreID
+        }
         let previousTotal = item.totalQuantity
 
         if isNonExpiringItem {
@@ -1164,10 +1200,17 @@ struct SpotCheckCountView: View {
                     expirationDate: .distantFuture,
                     stockArea: selectedStockArea,
                     organizationId: item.organizationId,
-                    storeId: item.storeId
+                    storeId: scopedStoreID
                 )
                 batch.item = item
                 item.batches.append(batch)
+            }
+            if !scopedStoreID.isEmpty {
+                item.batches.forEach { batch in
+                    if batch.storeId.trimmingCharacters(in: .whitespacesAndNewlines) != scopedStoreID {
+                        batch.storeId = scopedStoreID
+                    }
+                }
             }
             item.lastModified = Date()
             item.revision += 1
@@ -1176,7 +1219,7 @@ struct SpotCheckCountView: View {
             modelContext.insert(
                 SpotCheckInsightAction(
                     organizationId: item.organizationId,
-                    storeId: item.storeId,
+                    storeId: scopedStoreID,
                     itemIDSnapshot: item.id,
                     itemNameSnapshot: item.name,
                     itemPriceSnapshot: item.price,
@@ -1196,6 +1239,7 @@ struct SpotCheckCountView: View {
                 )
                 let refs = AuditObjectRefs(
                     organizationId: organizationId,
+                    storeId: item.storeId,
                     itemId: item.id.uuidString,
                     orderId: nil,
                     batchIds: item.batches.map { $0.id.uuidString }
@@ -1237,6 +1281,13 @@ struct SpotCheckCountView: View {
         let calendar = Calendar.current
         if selectedStockArea == .backOfHouse {
             let frontBatches = item.batches.filter { $0.stockArea == .frontOfHouse }
+            if !scopedStoreID.isEmpty {
+                frontBatches.forEach { batch in
+                    if batch.storeId.trimmingCharacters(in: .whitespacesAndNewlines) != scopedStoreID {
+                        batch.storeId = scopedStoreID
+                    }
+                }
+            }
             item.batches = frontBatches
             for draft in validDrafts {
                 let batch = Batch(
@@ -1248,7 +1299,7 @@ struct SpotCheckCountView: View {
                     reworkCount: draft.reworkCount,
                     stockArea: .backOfHouse,
                     organizationId: item.organizationId,
-                    storeId: item.storeId
+                    storeId: scopedStoreID
                 )
                 batch.item = item
                 item.batches.append(batch)
@@ -1286,12 +1337,20 @@ struct SpotCheckCountView: View {
                     reworkCount: draft.reworkCount,
                     stockArea: .frontOfHouse,
                     organizationId: item.organizationId,
-                    storeId: item.storeId
+                    storeId: scopedStoreID
                 )
                 batch.item = item
                 item.batches.append(batch)
             }
             item.batches.removeAll { $0.quantity <= 0 }
+        }
+
+        if !scopedStoreID.isEmpty {
+            item.batches.forEach { batch in
+                if batch.storeId.trimmingCharacters(in: .whitespacesAndNewlines) != scopedStoreID {
+                    batch.storeId = scopedStoreID
+                }
+            }
         }
 
         item.lastModified = Date()
@@ -1301,7 +1360,7 @@ struct SpotCheckCountView: View {
         modelContext.insert(
             SpotCheckInsightAction(
                 organizationId: item.organizationId,
-                storeId: item.storeId,
+                storeId: scopedStoreID,
                 itemIDSnapshot: item.id,
                 itemNameSnapshot: item.name,
                 itemPriceSnapshot: item.price,
@@ -1321,6 +1380,7 @@ struct SpotCheckCountView: View {
             )
             let refs = AuditObjectRefs(
                 organizationId: organizationId,
+                storeId: item.storeId,
                 itemId: item.id.uuidString,
                 orderId: nil,
                 batchIds: item.batches.map { $0.id.uuidString }
@@ -1370,6 +1430,12 @@ struct SpotCheckCountView: View {
         guard !isSaving else { return }
         guard canSpotCheck else { return }
         isSaving = true
+        let scopedStoreID = resolvedStoreID()
+        if !scopedStoreID.isEmpty &&
+            item.storeId.trimmingCharacters(in: .whitespacesAndNewlines) != scopedStoreID
+        {
+            item.storeId = scopedStoreID
+        }
         let previousTotal = item.totalQuantity
 
         countedBatches.removeAll()
@@ -1381,7 +1447,7 @@ struct SpotCheckCountView: View {
         modelContext.insert(
             SpotCheckInsightAction(
                 organizationId: item.organizationId,
-                storeId: item.storeId,
+                storeId: scopedStoreID,
                 itemIDSnapshot: item.id,
                 itemNameSnapshot: item.name,
                 itemPriceSnapshot: item.price,
@@ -1401,6 +1467,7 @@ struct SpotCheckCountView: View {
             )
             let refs = AuditObjectRefs(
                 organizationId: organizationId,
+                storeId: item.storeId,
                 itemId: item.id.uuidString,
                 orderId: nil,
                 batchIds: []
@@ -1418,6 +1485,14 @@ struct SpotCheckCountView: View {
 
         onSaved()
         dismiss()
+    }
+
+    private func resolvedStoreID() -> String {
+        let itemStoreID = item.storeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !itemStoreID.isEmpty {
+            return itemStoreID
+        }
+        return settings.normalizedActiveStoreID.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

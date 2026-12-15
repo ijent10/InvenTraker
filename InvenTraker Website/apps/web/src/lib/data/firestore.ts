@@ -21,6 +21,7 @@ import {
   requestStoreAccess as requestStoreAccessCallable,
   reviewStoreAccessRequest as reviewStoreAccessCallable,
   reviewItemSubmission as reviewItemSubmissionCallable,
+  resetUserCredentials as resetUserCredentialsCallable,
   saveOrganizationWebsiteConfigByCallable,
   savePublicSiteContentByCallable
 } from "@/lib/firebase/functions"
@@ -1623,6 +1624,23 @@ function asTimestampDate(value: unknown): Date | null {
   return null
 }
 
+function normalizeStoreScopeValue(value: unknown, fallbackStoreId = ""): string {
+  const explicit = asString(value)?.trim() ?? ""
+  if (explicit) return explicit
+  const fallback = fallbackStoreId.trim()
+  return fallback
+}
+
+function operationalRecordKey(
+  id: string,
+  data: Record<string, unknown>,
+  fallbackStoreId = ""
+): string {
+  const storeScope = normalizeStoreScopeValue(data.storeId, fallbackStoreId)
+  const backendId = asString(data.backendId)?.trim() || id.trim()
+  return `${storeScope}|${backendId || id.trim()}`
+}
+
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -2091,50 +2109,32 @@ export async function fetchStores(orgId: string): Promise<StoreWithPath[]> {
     })
   }
 
-  const regions = await getDocs(collection(db, "organizations", orgId, "regions")).catch(() => null)
-  for (const region of regions?.docs ?? []) {
-    const districts = await getDocs(collection(db, "organizations", orgId, "regions", region.id, "districts")).catch(
-      () => null
-    )
-    for (const district of districts?.docs ?? []) {
-      const storeSnap = await getDocs(
-        collection(db, "organizations", orgId, "regions", region.id, "districts", district.id, "stores")
-      ).catch(() => null)
-      for (const store of storeSnap?.docs ?? []) {
-        const data = store.data() as Record<string, unknown>
-        addStore({
-          id: store.id,
-          name: String(data.name ?? "Store"),
-          title: typeof data.title === "string" ? data.title : undefined,
-          storeNumber: typeof data.storeNumber === "string" ? data.storeNumber : undefined,
-          status: String(data.status ?? "active"),
-          regionId: region.id,
-          districtId: district.id,
-          lastSyncAt: data.lastSyncAt,
-          addressLine1: typeof data.addressLine1 === "string" ? data.addressLine1 : undefined,
-          addressLine2: typeof data.addressLine2 === "string" ? data.addressLine2 : undefined,
-          city: typeof data.city === "string" ? data.city : undefined,
-          state: typeof data.state === "string" ? data.state : undefined,
-          postalCode: typeof data.postalCode === "string" ? data.postalCode : undefined,
-          country: typeof data.country === "string" ? data.country : undefined
-        })
-      }
-    }
-  }
-
-  // Legacy compatibility: older orgs may keep stores under organizations/{orgId}/stores.
-  const legacyStores = await getDocs(collection(db, "organizations", orgId, "stores")).catch(() => null)
-  for (const store of legacyStores?.docs ?? []) {
+  const groupedStores = await getDocs(
+    query(collectionGroup(db, "stores"), where("organizationId", "==", orgId), limit(2000))
+  ).catch(() => null)
+  for (const store of groupedStores?.docs ?? []) {
     const data = store.data() as Record<string, unknown>
+    const pathParts = store.ref.path.split("/")
+    const regionIndex = pathParts.indexOf("regions")
+    const districtIndex = pathParts.indexOf("districts")
+    const resolvedRegionId =
+      (regionIndex >= 0 && regionIndex + 1 < pathParts.length
+        ? pathParts[regionIndex + 1]
+        : undefined) ??
+      (typeof data.regionId === "string" && data.regionId.trim() ? data.regionId.trim() : "legacy")
+    const resolvedDistrictId =
+      (districtIndex >= 0 && districtIndex + 1 < pathParts.length
+        ? pathParts[districtIndex + 1]
+        : undefined) ??
+      (typeof data.districtId === "string" && data.districtId.trim() ? data.districtId.trim() : "legacy")
     addStore({
       id: store.id,
       name: String(data.name ?? "Store"),
       title: typeof data.title === "string" ? data.title : undefined,
       storeNumber: typeof data.storeNumber === "string" ? data.storeNumber : undefined,
       status: String(data.status ?? "active"),
-      regionId: typeof data.regionId === "string" && data.regionId.trim() ? data.regionId.trim() : "legacy",
-      districtId:
-        typeof data.districtId === "string" && data.districtId.trim() ? data.districtId.trim() : "legacy",
+      regionId: resolvedRegionId,
+      districtId: resolvedDistrictId,
       lastSyncAt: data.lastSyncAt,
       addressLine1: typeof data.addressLine1 === "string" ? data.addressLine1 : undefined,
       addressLine2: typeof data.addressLine2 === "string" ? data.addressLine2 : undefined,
@@ -2143,6 +2143,64 @@ export async function fetchStores(orgId: string): Promise<StoreWithPath[]> {
       postalCode: typeof data.postalCode === "string" ? data.postalCode : undefined,
       country: typeof data.country === "string" ? data.country : undefined
     })
+  }
+
+  // Legacy fallback for orgs missing organizationId on store docs.
+  if (storesById.size === 0) {
+    const regions = await getDocs(collection(db, "organizations", orgId, "regions")).catch(() => null)
+    for (const region of regions?.docs ?? []) {
+      const districts = await getDocs(collection(db, "organizations", orgId, "regions", region.id, "districts")).catch(
+        () => null
+      )
+      for (const district of districts?.docs ?? []) {
+        const storeSnap = await getDocs(
+          collection(db, "organizations", orgId, "regions", region.id, "districts", district.id, "stores")
+        ).catch(() => null)
+        for (const store of storeSnap?.docs ?? []) {
+          const data = store.data() as Record<string, unknown>
+          addStore({
+            id: store.id,
+            name: String(data.name ?? "Store"),
+            title: typeof data.title === "string" ? data.title : undefined,
+            storeNumber: typeof data.storeNumber === "string" ? data.storeNumber : undefined,
+            status: String(data.status ?? "active"),
+            regionId: region.id,
+            districtId: district.id,
+            lastSyncAt: data.lastSyncAt,
+            addressLine1: typeof data.addressLine1 === "string" ? data.addressLine1 : undefined,
+            addressLine2: typeof data.addressLine2 === "string" ? data.addressLine2 : undefined,
+            city: typeof data.city === "string" ? data.city : undefined,
+            state: typeof data.state === "string" ? data.state : undefined,
+            postalCode: typeof data.postalCode === "string" ? data.postalCode : undefined,
+            country: typeof data.country === "string" ? data.country : undefined
+          })
+        }
+      }
+    }
+  }
+
+  if (storesById.size === 0) {
+    const legacyStores = await getDocs(collection(db, "organizations", orgId, "stores")).catch(() => null)
+    for (const store of legacyStores?.docs ?? []) {
+      const data = store.data() as Record<string, unknown>
+      addStore({
+        id: store.id,
+        name: String(data.name ?? "Store"),
+        title: typeof data.title === "string" ? data.title : undefined,
+        storeNumber: typeof data.storeNumber === "string" ? data.storeNumber : undefined,
+        status: String(data.status ?? "active"),
+        regionId: typeof data.regionId === "string" && data.regionId.trim() ? data.regionId.trim() : "legacy",
+        districtId:
+          typeof data.districtId === "string" && data.districtId.trim() ? data.districtId.trim() : "legacy",
+        lastSyncAt: data.lastSyncAt,
+        addressLine1: typeof data.addressLine1 === "string" ? data.addressLine1 : undefined,
+        addressLine2: typeof data.addressLine2 === "string" ? data.addressLine2 : undefined,
+        city: typeof data.city === "string" ? data.city : undefined,
+        state: typeof data.state === "string" ? data.state : undefined,
+        postalCode: typeof data.postalCode === "string" ? data.postalCode : undefined,
+        country: typeof data.country === "string" ? data.country : undefined
+      })
+    }
   }
 
   return Array.from(storesById.values()).sort((a, b) => formatStoreLabel(a).localeCompare(formatStoreLabel(b)))
@@ -2352,6 +2410,45 @@ export async function updateItem(orgId: string, itemId: string, patch: Partial<I
   )
 }
 
+export async function deleteInventoryItem(orgId: string, itemId: string): Promise<void> {
+  if (!db || !orgId || !itemId) return
+
+  const itemRef = doc(db, "organizations", orgId, "items", itemId)
+  const [overrideSnap, batchSnap] = await Promise.all([
+    getDocs(
+      query(
+        collection(db, "organizations", orgId, "storeItemOverrides"),
+        where("itemId", "==", itemId),
+        limit(1000)
+      )
+    ).catch(() => null),
+    getDocs(
+      query(
+        collectionGroup(db, "inventoryBatches"),
+        where("organizationId", "==", orgId),
+        where("itemId", "==", itemId),
+        limit(2000)
+      )
+    ).catch(() => null)
+  ])
+
+  const docsToDelete = [
+    ...(overrideSnap?.docs ?? []),
+    ...(batchSnap?.docs ?? [])
+  ]
+
+  if (docsToDelete.length > 0) {
+    for (let index = 0; index < docsToDelete.length; index += 400) {
+      const chunk = docsToDelete.slice(index, index + 400)
+      const batch = writeBatch(db)
+      chunk.forEach((row) => batch.delete(row.ref))
+      await batch.commit()
+    }
+  }
+
+  await deleteDoc(itemRef)
+}
+
 export async function updateStoreItemOverride(
   orgId: string,
   storeId: string,
@@ -2487,6 +2584,9 @@ export async function upsertStoreInventoryItem(
   const { storeMinimumQuantity, storeDepartmentLocation, actorUid } = payload
   const requestedStoreId = storeId.trim()
   const hasQuantityPayload = payload.totalQuantity !== undefined || payload.batches !== undefined
+  const resolvedStore = (await fetchStores(orgId).catch(() => [] as StoreWithPath[])).find(
+    (entry) => entry.id === requestedStoreId
+  )
   const orgPatch: Partial<ItemRecord> = { ...payload }
   delete (orgPatch as { storeMinimumQuantity?: number }).storeMinimumQuantity
   delete (orgPatch as { storeDepartmentLocation?: string }).storeDepartmentLocation
@@ -2506,26 +2606,35 @@ export async function upsertStoreInventoryItem(
 
   const upc = (payload.upc ?? "").trim()
   if (upc) {
+    const catalogPayload = {
+      upc,
+      storeId,
+      minimumQuantity: Math.max(0, asNumber(storeMinimumQuantity, 0)),
+      departmentLocation: storeDepartmentLocation?.trim() || null,
+      department: payload.department?.trim() || null,
+      updatedByUid: actorUid ?? null,
+      updatedAt: serverTimestamp()
+    }
+    const legacyCatalogRef = doc(db!, "organizations", orgId, "stores", storeId, "catalog", upc)
     await setDoc(
-      doc(db!, "organizations", orgId, "stores", storeId, "catalog", upc),
-      {
-        upc,
-        storeId,
-        minimumQuantity: Math.max(0, asNumber(storeMinimumQuantity, 0)),
-        departmentLocation: storeDepartmentLocation?.trim() || null,
-        department: payload.department?.trim() || null,
-        updatedByUid: actorUid ?? null,
-        updatedAt: serverTimestamp()
-      },
+      legacyCatalogRef,
+      catalogPayload,
       { merge: true }
     )
+    if (resolvedStore) {
+      const canonicalCatalogRef = doc(storeCollectionPath(orgId, resolvedStore, "catalog"), upc)
+      if (canonicalCatalogRef.path !== legacyCatalogRef.path) {
+        await setDoc(
+          canonicalCatalogRef,
+          catalogPayload,
+          { merge: true }
+        )
+      }
+    }
   }
 
   if (!hasQuantityPayload) return
 
-  const resolvedStore = (await fetchStores(orgId).catch(() => [] as StoreWithPath[])).find(
-    (entry) => entry.id === requestedStoreId
-  )
   const batchCollection = resolvedStore
     ? storeCollectionPath(orgId, resolvedStore, "inventoryBatches")
     : collection(db, "organizations", orgId, "stores", requestedStoreId, "inventoryBatches")
@@ -2881,67 +2990,160 @@ export async function fetchStoreBatches(orgId: string, store: StoreWithPath): Pr
 export async function fetchStoreWaste(orgId: string, store: StoreWithPath): Promise<AnyDocRecord[]> {
   if (!db || !orgId) return []
   const allowLegacyFallback = await canUseLegacyInventoryFallback(orgId)
+  const rows = new Map<string, AnyDocRecord>()
+
   const nestedSnap = await getDocs(
     query(storeCollectionPath(orgId, store, "wasteRecords"), orderBy("createdAt", "desc"), limit(500))
-  )
-  const nested: AnyDocRecord[] = nestedSnap.docs.map((docSnap) => ({
-    id: docSnap.id,
-    ...(docSnap.data() as Record<string, unknown>)
-  }) as AnyDocRecord)
-  if (!allowLegacyFallback) {
-    return nested
+  ).catch(() => null)
+  for (const docSnap of nestedSnap?.docs ?? []) {
+    const data = docSnap.data() as Record<string, unknown>
+    rows.set(operationalRecordKey(docSnap.id, data, store.id), {
+      id: docSnap.id,
+      ...data
+    })
   }
-  const legacySnap = await getDocs(
-    query(collection(db, "organizations", orgId, "waste"), orderBy("date", "desc"), limit(1000))
-  )
-  const legacy: AnyDocRecord[] = legacySnap.docs
-    .map((docSnap) => ({ id: docSnap.id, ...(docSnap.data() as Record<string, unknown>) }) as AnyDocRecord)
-    .filter((entry) => asString(entry.storeId) === store.id)
-  return [...nested, ...legacy]
+
+  const nestedLegacyWasteSnap = await getDocs(
+    query(storeCollectionPath(orgId, store, "waste"), orderBy("date", "desc"), limit(500))
+  ).catch(() => null)
+  for (const docSnap of nestedLegacyWasteSnap?.docs ?? []) {
+    const data = docSnap.data() as Record<string, unknown>
+    const key = operationalRecordKey(docSnap.id, data, store.id)
+    if (rows.has(key)) continue
+    rows.set(key, {
+      id: docSnap.id,
+      ...data
+    })
+  }
+
+  if (allowLegacyFallback) {
+    const [legacyWasteSnap, legacyWasteRecordsSnap] = await Promise.all([
+      getDocs(query(collection(db, "organizations", orgId, "waste"), orderBy("date", "desc"), limit(1000))).catch(
+        () => null
+      ),
+      getDocs(
+        query(collection(db, "organizations", orgId, "wasteRecords"), orderBy("createdAt", "desc"), limit(1000))
+      ).catch(() => null)
+    ])
+
+    for (const docSnap of legacyWasteSnap?.docs ?? []) {
+      const data = docSnap.data() as Record<string, unknown>
+      if (normalizeStoreScopeValue(data.storeId) !== store.id) continue
+      const key = operationalRecordKey(docSnap.id, data, store.id)
+      if (rows.has(key)) continue
+      rows.set(key, { id: docSnap.id, ...data })
+    }
+
+    for (const docSnap of legacyWasteRecordsSnap?.docs ?? []) {
+      const data = docSnap.data() as Record<string, unknown>
+      if (normalizeStoreScopeValue(data.storeId) !== store.id) continue
+      const key = operationalRecordKey(docSnap.id, data, store.id)
+      if (rows.has(key)) continue
+      rows.set(key, { id: docSnap.id, ...data })
+    }
+  }
+
+  return Array.from(rows.values()).sort((a, b) => {
+    const left = asTimestampDate(a.date ?? a.createdAt)?.getTime() ?? 0
+    const right = asTimestampDate(b.date ?? b.createdAt)?.getTime() ?? 0
+    return right - left
+  })
 }
 
 export async function fetchStoreOrders(orgId: string, store: StoreWithPath): Promise<AnyDocRecord[]> {
   if (!db || !orgId) return []
   const allowLegacyFallback = await canUseLegacyInventoryFallback(orgId)
+  const rows = new Map<string, AnyDocRecord>()
+
   const nestedSnap = await getDocs(
     query(storeCollectionPath(orgId, store, "orders"), orderBy("createdAt", "desc"), limit(500))
-  )
-  const nested: AnyDocRecord[] = nestedSnap.docs.map((docSnap) => ({
-    id: docSnap.id,
-    ...(docSnap.data() as Record<string, unknown>)
-  }) as AnyDocRecord)
-  if (!allowLegacyFallback) {
-    return nested
+  ).catch(() => null)
+  for (const docSnap of nestedSnap?.docs ?? []) {
+    const data = docSnap.data() as Record<string, unknown>
+    rows.set(operationalRecordKey(docSnap.id, data, store.id), {
+      id: docSnap.id,
+      ...data
+    })
   }
-  const legacySnap = await getDocs(
-    query(collection(db, "organizations", orgId, "orders"), orderBy("orderDate", "desc"), limit(2000))
-  )
-  const legacy: AnyDocRecord[] = legacySnap.docs
-    .map((docSnap) => ({ id: docSnap.id, ...(docSnap.data() as Record<string, unknown>) }) as AnyDocRecord)
-    .filter((entry) => asString(entry.storeId) === store.id)
-  return [...nested, ...legacy]
+
+  if (allowLegacyFallback) {
+    const legacySnap = await getDocs(
+      query(collection(db, "organizations", orgId, "orders"), orderBy("orderDate", "desc"), limit(2000))
+    ).catch(() => null)
+    for (const docSnap of legacySnap?.docs ?? []) {
+      const data = docSnap.data() as Record<string, unknown>
+      if (normalizeStoreScopeValue(data.storeId) !== store.id) continue
+      const key = operationalRecordKey(docSnap.id, data, store.id)
+      if (rows.has(key)) continue
+      rows.set(key, { id: docSnap.id, ...data })
+    }
+  }
+
+  return Array.from(rows.values()).sort((a, b) => {
+    const left = asTimestampDate(a.orderDate ?? a.createdAt)?.getTime() ?? 0
+    const right = asTimestampDate(b.orderDate ?? b.createdAt)?.getTime() ?? 0
+    return right - left
+  })
 }
 
 export async function fetchStoreTodo(orgId: string, store: StoreWithPath): Promise<AnyDocRecord[]> {
   if (!db || !orgId) return []
   const allowLegacyFallback = await canUseLegacyInventoryFallback(orgId)
+  const rows = new Map<string, AnyDocRecord>()
+
   const nestedSnap = await getDocs(
     query(storeCollectionPath(orgId, store, "toDo"), orderBy("dueAt", "asc"), limit(500))
-  )
-  const nested: AnyDocRecord[] = nestedSnap.docs.map((docSnap) => ({
-    id: docSnap.id,
-    ...(docSnap.data() as Record<string, unknown>)
-  }) as AnyDocRecord)
-  if (!allowLegacyFallback) {
-    return nested
+  ).catch(() => null)
+  for (const docSnap of nestedSnap?.docs ?? []) {
+    const data = docSnap.data() as Record<string, unknown>
+    rows.set(operationalRecordKey(docSnap.id, data, store.id), {
+      id: docSnap.id,
+      ...data
+    })
   }
-  const legacyOrgTodoSnap = await getDocs(
-    query(collection(db, "organizations", orgId, "toDo"), orderBy("dueAt", "asc"), limit(1000))
-  )
-  const legacy: AnyDocRecord[] = legacyOrgTodoSnap.docs
-    .map((docSnap) => ({ id: docSnap.id, ...(docSnap.data() as Record<string, unknown>) }) as AnyDocRecord)
-    .filter((entry) => asString(entry.storeId) === store.id)
-  return [...nested, ...legacy]
+
+  const nestedLegacySnap = await getDocs(
+    query(storeCollectionPath(orgId, store, "todo"), orderBy("dueAt", "asc"), limit(500))
+  ).catch(() => null)
+  for (const docSnap of nestedLegacySnap?.docs ?? []) {
+    const data = docSnap.data() as Record<string, unknown>
+    const key = operationalRecordKey(docSnap.id, data, store.id)
+    if (rows.has(key)) continue
+    rows.set(key, { id: docSnap.id, ...data })
+  }
+
+  if (allowLegacyFallback) {
+    const [legacyOrgTodoSnap, legacyOrgTodoAltSnap] = await Promise.all([
+      getDocs(query(collection(db, "organizations", orgId, "toDo"), orderBy("dueAt", "asc"), limit(1000))).catch(
+        () => null
+      ),
+      getDocs(query(collection(db, "organizations", orgId, "todo"), orderBy("dueAt", "asc"), limit(1000))).catch(
+        () => null
+      )
+    ])
+
+    for (const docSnap of legacyOrgTodoSnap?.docs ?? []) {
+      const data = docSnap.data() as Record<string, unknown>
+      if (normalizeStoreScopeValue(data.storeId) !== store.id) continue
+      const key = operationalRecordKey(docSnap.id, data, store.id)
+      if (rows.has(key)) continue
+      rows.set(key, { id: docSnap.id, ...data })
+    }
+
+    for (const docSnap of legacyOrgTodoAltSnap?.docs ?? []) {
+      const data = docSnap.data() as Record<string, unknown>
+      if (normalizeStoreScopeValue(data.storeId) !== store.id) continue
+      const key = operationalRecordKey(docSnap.id, data, store.id)
+      if (rows.has(key)) continue
+      rows.set(key, { id: docSnap.id, ...data })
+    }
+  }
+
+  return Array.from(rows.values()).sort((a, b) => {
+    const left = asTimestampDate(a.dueAt)?.getTime() ?? 0
+    const right = asTimestampDate(b.dueAt)?.getTime() ?? 0
+    return left - right
+  })
 }
 
 export async function fetchVendors(orgId: string): Promise<VendorRecord[]> {
@@ -3019,24 +3221,53 @@ export async function fetchOrgWasteRecords(orgId: string, storeId?: string): Pro
         query(storeCollectionPath(orgId, store, "wasteRecords"), orderBy("createdAt", "desc"), limit(1000))
       ).catch(() => null)
       for (const docSnap of nestedSnap?.docs ?? []) {
-        const key = `${store.id}_${docSnap.id}`
+        const data = docSnap.data() as Record<string, unknown>
+        const key = operationalRecordKey(docSnap.id, data, store.id)
         rows.set(key, {
-          id: key,
+          id: docSnap.id,
           storeId: store.id,
-          ...(docSnap.data() as Record<string, unknown>)
+          ...data
+        })
+      }
+
+      const nestedLegacySnap = await getDocs(
+        query(storeCollectionPath(orgId, store, "waste"), orderBy("date", "desc"), limit(1000))
+      ).catch(() => null)
+      for (const docSnap of nestedLegacySnap?.docs ?? []) {
+        const data = docSnap.data() as Record<string, unknown>
+        const key = operationalRecordKey(docSnap.id, data, store.id)
+        if (rows.has(key)) continue
+        rows.set(key, {
+          id: docSnap.id,
+          storeId: store.id,
+          ...data
         })
       }
     })
   )
 
   if (allowLegacyFallback) {
-    const legacySnap = await getDocs(collection(db, "organizations", orgId, "waste")).catch(() => null)
+    const [legacySnap, legacyRecordsSnap] = await Promise.all([
+      getDocs(collection(db, "organizations", orgId, "waste")).catch(() => null),
+      getDocs(collection(db, "organizations", orgId, "wasteRecords")).catch(() => null)
+    ])
     for (const docSnap of legacySnap?.docs ?? []) {
       const data = docSnap.data() as Record<string, unknown>
-      const linkedStore = asString(data.storeId)
+      const linkedStore = normalizeStoreScopeValue(data.storeId)
       if (storeId && linkedStore !== storeId) continue
       if (!storeId && linkedStore && !scopedStores.some((store) => store.id === linkedStore)) continue
-      rows.set(`legacy_${docSnap.id}`, { id: `legacy_${docSnap.id}`, ...data })
+      const key = operationalRecordKey(docSnap.id, data, linkedStore)
+      if (rows.has(key)) continue
+      rows.set(key, { id: docSnap.id, ...data })
+    }
+    for (const docSnap of legacyRecordsSnap?.docs ?? []) {
+      const data = docSnap.data() as Record<string, unknown>
+      const linkedStore = normalizeStoreScopeValue(data.storeId)
+      if (storeId && linkedStore !== storeId) continue
+      if (!storeId && linkedStore && !scopedStores.some((store) => store.id === linkedStore)) continue
+      const key = operationalRecordKey(docSnap.id, data, linkedStore)
+      if (rows.has(key)) continue
+      rows.set(key, { id: docSnap.id, ...data })
     }
   }
 
@@ -3067,9 +3298,9 @@ export async function fetchOrgOrders(orgId: string, storeId?: string): Promise<O
       ).catch(() => null)
       for (const docSnap of nestedSnap?.docs ?? []) {
         const data = docSnap.data() as Record<string, unknown>
-        const key = `${store.id}_${docSnap.id}`
+        const key = operationalRecordKey(docSnap.id, data, store.id)
         rows.set(key, {
-          id: key,
+          id: docSnap.id,
           organizationId: orgId,
           storeId: store.id,
           itemId: asString(data.itemId),
@@ -3100,11 +3331,13 @@ export async function fetchOrgOrders(orgId: string, storeId?: string): Promise<O
     const legacySnap = await getDocs(collection(db, "organizations", orgId, "orders")).catch(() => null)
     for (const docSnap of legacySnap?.docs ?? []) {
       const data = docSnap.data() as Record<string, unknown>
-      const linkedStore = asString(data.storeId)
+      const linkedStore = normalizeStoreScopeValue(data.storeId)
       if (storeId && linkedStore !== storeId) continue
       if (!storeId && linkedStore && !scopedStores.some((store) => store.id === linkedStore)) continue
-      rows.set(`legacy_${docSnap.id}`, {
-        id: `legacy_${docSnap.id}`,
+      const key = operationalRecordKey(docSnap.id, data, linkedStore)
+      if (rows.has(key)) continue
+      rows.set(key, {
+        id: docSnap.id,
         organizationId: orgId,
         storeId: linkedStore,
         itemId: asString(data.itemId),
@@ -3153,9 +3386,37 @@ export async function fetchOrgTodo(orgId: string, storeId?: string): Promise<Tod
       ).catch(() => null)
       for (const docSnap of nestedSnap?.docs ?? []) {
         const data = docSnap.data() as Record<string, unknown>
-        const key = `${store.id}_${docSnap.id}`
+        const key = operationalRecordKey(docSnap.id, data, store.id)
         rows.set(key, {
-          id: key,
+          id: docSnap.id,
+          organizationId: orgId,
+          storeId: store.id,
+          type: data.type === "manual" ? "manual" : "auto",
+          title: String(data.title ?? "Task"),
+          dueAt: data.dueAt,
+          status: asString(data.status) ?? "open",
+          createdAt: data.createdAt,
+          createdBy: asString(data.createdBy),
+          createdByName: asString(data.createdByName),
+          taskType: asString(data.taskType),
+          relatedItemId: asString(data.relatedItemId),
+          relatedVendorId: asString(data.relatedVendorId),
+          assigneeUserIds: asStringArray(data.assigneeUserIds),
+          assigneeRoleTitles: asStringArray(data.assigneeRoleTitles),
+          assigneeDepartmentIds: asStringArray(data.assigneeDepartmentIds),
+          assigneeDepartmentNames: asStringArray(data.assigneeDepartmentNames)
+        })
+      }
+
+      const nestedLegacySnap = await getDocs(
+        query(storeCollectionPath(orgId, store, "todo"), orderBy("dueAt", "asc"), limit(1000))
+      ).catch(() => null)
+      for (const docSnap of nestedLegacySnap?.docs ?? []) {
+        const data = docSnap.data() as Record<string, unknown>
+        const key = operationalRecordKey(docSnap.id, data, store.id)
+        if (rows.has(key)) continue
+        rows.set(key, {
+          id: docSnap.id,
           organizationId: orgId,
           storeId: store.id,
           type: data.type === "manual" ? "manual" : "auto",
@@ -3178,14 +3439,46 @@ export async function fetchOrgTodo(orgId: string, storeId?: string): Promise<Tod
   )
 
   if (allowLegacyFallback) {
-    const legacySnap = await getDocs(collection(db, "organizations", orgId, "toDo")).catch(() => null)
+    const [legacySnap, legacyAltSnap] = await Promise.all([
+      getDocs(collection(db, "organizations", orgId, "toDo")).catch(() => null),
+      getDocs(collection(db, "organizations", orgId, "todo")).catch(() => null)
+    ])
     for (const docSnap of legacySnap?.docs ?? []) {
       const data = docSnap.data() as Record<string, unknown>
-      const linkedStore = asString(data.storeId)
+      const linkedStore = normalizeStoreScopeValue(data.storeId)
       if (storeId && linkedStore !== storeId) continue
       if (!storeId && linkedStore && !scopedStores.some((store) => store.id === linkedStore)) continue
-      rows.set(`legacy_${docSnap.id}`, {
-        id: `legacy_${docSnap.id}`,
+      const key = operationalRecordKey(docSnap.id, data, linkedStore)
+      if (rows.has(key)) continue
+      rows.set(key, {
+        id: docSnap.id,
+        organizationId: orgId,
+        storeId: linkedStore,
+        type: data.type === "manual" ? "manual" : "auto",
+        title: String(data.title ?? "Task"),
+        dueAt: data.dueAt,
+        status: asString(data.status) ?? "open",
+        createdAt: data.createdAt,
+        createdBy: asString(data.createdBy),
+        createdByName: asString(data.createdByName),
+        taskType: asString(data.taskType),
+        relatedItemId: asString(data.relatedItemId),
+        relatedVendorId: asString(data.relatedVendorId),
+        assigneeUserIds: asStringArray(data.assigneeUserIds),
+        assigneeRoleTitles: asStringArray(data.assigneeRoleTitles),
+        assigneeDepartmentIds: asStringArray(data.assigneeDepartmentIds),
+        assigneeDepartmentNames: asStringArray(data.assigneeDepartmentNames)
+      })
+    }
+    for (const docSnap of legacyAltSnap?.docs ?? []) {
+      const data = docSnap.data() as Record<string, unknown>
+      const linkedStore = normalizeStoreScopeValue(data.storeId)
+      if (storeId && linkedStore !== storeId) continue
+      if (!storeId && linkedStore && !scopedStores.some((store) => store.id === linkedStore)) continue
+      const key = operationalRecordKey(docSnap.id, data, linkedStore)
+      if (rows.has(key)) continue
+      rows.set(key, {
+        id: docSnap.id,
         organizationId: orgId,
         storeId: linkedStore,
         type: data.type === "manual" ? "manual" : "auto",
@@ -3232,7 +3525,7 @@ export async function createOrgTodo(
 ): Promise<string> {
   if (!db || !orgId || !input.title.trim()) return ""
   const ref = doc(collection(db, "organizations", orgId, "toDo"))
-  await setDoc(ref, {
+  const payload = {
     organizationId: orgId,
     storeId: input.storeId?.trim() || null,
     type: input.type ?? "manual",
@@ -3247,7 +3540,24 @@ export async function createOrgTodo(
     assigneeRoleTitles: asStringArray(input.assigneeRoleTitles),
     assigneeDepartmentIds: asStringArray(input.assigneeDepartmentIds),
     assigneeDepartmentNames: asStringArray(input.assigneeDepartmentNames)
-  })
+  }
+  await setDoc(ref, payload)
+
+  const scopedStoreId = input.storeId?.trim() ?? ""
+  if (scopedStoreId) {
+    const resolvedStore = (await fetchStores(orgId).catch(() => [] as StoreWithPath[])).find(
+      (store) => store.id === scopedStoreId
+    )
+    if (resolvedStore) {
+      const canonicalRef = doc(storeCollectionPath(orgId, resolvedStore, "toDo"), ref.id)
+      await setDoc(canonicalRef, payload, { merge: true })
+      await setDoc(
+        doc(storeCollectionPath(orgId, resolvedStore, "todo"), ref.id),
+        payload,
+        { merge: true }
+      )
+    }
+  }
   return ref.id
 }
 
@@ -3577,6 +3887,23 @@ export async function reviewItemSubmission(input: {
   }
 }): Promise<{ ok: boolean; submissionId: string; status: "approved" | "rejected" | "promoted" } | null> {
   return reviewItemSubmissionCallable(input)
+}
+
+export async function resetOrganizationUserCredentials(input: {
+  orgId: string
+  targetUserId?: string
+  targetEmail?: string
+  revokeSessions?: boolean
+  generateResetLink?: boolean
+}): Promise<{
+  ok: boolean
+  orgId: string
+  targetUserId: string
+  targetEmail: string
+  resetLink?: string | null
+  revokedSessions: boolean
+} | null> {
+  return resetUserCredentialsCallable(input)
 }
 
 export async function fetchExpirationEntries(

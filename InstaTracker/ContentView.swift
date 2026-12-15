@@ -18,6 +18,7 @@ struct ContentView: View {
     @State private var showingImportPrompt = false
     @State private var importResultMessage = ""
     @State private var showingImportResult = false
+    @State private var notificationSyncTask: Task<Void, Never>?
     
     private var activeOrganizationId: String {
         accountSession.activeOrganizationId ?? "local-default"
@@ -112,11 +113,14 @@ struct ContentView: View {
             }
             // Apply user's preferred color scheme
             .preferredColorScheme(preferredColorScheme)
-            .onAppear(perform: syncNotifications)
-            .onChange(of: items.count) { _, _ in syncNotifications() }
-            .onChange(of: vendors.count) { _, _ in syncNotifications() }
+            .onAppear {
+                requestNotificationSync(delayNanoseconds: 0)
+            }
             .onChange(of: settings.normalizedActiveStoreID) { _, _ in
-                syncNotifications()
+                requestNotificationSync(delayNanoseconds: 0)
+            }
+            .onChange(of: activeOrganizationId) { _, _ in
+                requestNotificationSync(delayNanoseconds: 0)
             }
         }
     }
@@ -131,7 +135,28 @@ struct ContentView: View {
     }
     
     private func syncNotifications() {
-        NotificationManager.shared.syncNotifications(settings: settings, items: scopedItems, vendors: scopedVendors)
+        guard settings.notificationsEnabled else {
+            NotificationManager.shared.syncNotifications(settings: settings, items: [], vendors: [])
+            return
+        }
+        NotificationManager.shared.syncNotifications(
+            settings: settings,
+            items: scopedItems,
+            vendors: scopedVendors
+        )
+    }
+
+    private func requestNotificationSync(delayNanoseconds: UInt64 = 350_000_000) {
+        notificationSyncTask?.cancel()
+        notificationSyncTask = Task {
+            if delayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                syncNotifications()
+            }
+        }
     }
     
     private func handleIncomingURL(_ url: URL) {
@@ -155,6 +180,8 @@ struct ContentView: View {
             ChopUpView()
         case .spotCheck:
             SpotCheckView()
+        case .restock:
+            RestockView()
         case .healthChecks:
             HealthChecksView()
         case .expiration:

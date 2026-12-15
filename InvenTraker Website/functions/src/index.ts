@@ -19,7 +19,7 @@ import {
 } from "@inventracker/shared"
 
 import { adminAuth, adminDb, adminStorage } from "./lib/firebase.js"
-import { requireAuth, requireOrgMembership, requirePlatformAdmin, requireStoreAccess } from "./lib/auth.js"
+import { requireAuth, requireOrgMembership, requirePermission, requirePlatformAdmin, requireStoreAccess } from "./lib/auth.js"
 import { filterSafePatch } from "./utils/admin-safe-edit.js"
 import { extractHowToDraftFromPdf } from "./utils/pdf.js"
 import { resolvePreferenceProfile } from "./utils/preferences.js"
@@ -352,7 +352,64 @@ export const listMyOrganizations = onCall(async (request) => {
     request.auth?.token.platform_admin === true ||
     ((userData.platformRoles as { platformAdmin?: boolean } | undefined)?.platformAdmin ?? false)
 
-  const orgsSnap = await adminDb.collection("organizations").limit(1000).get()
+  const memberDataByOrgId = new Map<string, Record<string, unknown>>()
+  const memberSnapshot = await adminDb
+    .collectionGroup("members")
+    .where("userId", "==", uid)
+    .limit(2000)
+    .get()
+    .catch(() => null)
+  if (memberSnapshot) {
+    for (const memberDoc of memberSnapshot.docs) {
+      const orgId = memberDoc.ref.parent.parent?.id
+      if (!orgId) continue
+      memberDataByOrgId.set(orgId, memberDoc.data() as Record<string, unknown>)
+    }
+  }
+
+  const organizationDocsById = new Map<string, { id: string; data: Record<string, unknown> }>()
+  let probeMembershipByDocumentId = false
+  if (isPlatformAdmin) {
+    const orgsSnap = await adminDb.collection("organizations").limit(1000).get()
+    for (const orgDoc of orgsSnap.docs) {
+      organizationDocsById.set(orgDoc.id, { id: orgDoc.id, data: orgDoc.data() as Record<string, unknown> })
+    }
+  } else {
+    const [ownerArraySnapshot, ownerLegacySnapshot] = await Promise.all([
+      adminDb.collection("organizations").where("ownerUserIds", "array-contains", uid).limit(1000).get().catch(() => null),
+      adminDb.collection("organizations").where("ownerUid", "==", uid).limit(1000).get().catch(() => null)
+    ])
+
+    for (const ownerDoc of ownerArraySnapshot?.docs ?? []) {
+      organizationDocsById.set(ownerDoc.id, { id: ownerDoc.id, data: ownerDoc.data() as Record<string, unknown> })
+    }
+    for (const ownerDoc of ownerLegacySnapshot?.docs ?? []) {
+      organizationDocsById.set(ownerDoc.id, { id: ownerDoc.id, data: ownerDoc.data() as Record<string, unknown> })
+    }
+
+    const missingOrganizationIds = [...memberDataByOrgId.keys()].filter((orgId) => !organizationDocsById.has(orgId))
+    const fetchedMissingOrganizations = await Promise.all(
+      missingOrganizationIds.map(async (orgId) => {
+        const snap = await adminDb.collection("organizations").doc(orgId).get().catch(() => null)
+        return snap
+      })
+    )
+    for (const snap of fetchedMissingOrganizations) {
+      if (snap?.exists) {
+        organizationDocsById.set(snap.id, { id: snap.id, data: (snap.data() as Record<string, unknown>) ?? {} })
+      }
+    }
+
+    if (organizationDocsById.size == 0) {
+      // Legacy fallback for members documents that only used doc IDs (no userId field).
+      const orgsSnap = await adminDb.collection("organizations").limit(1000).get()
+      for (const orgDoc of orgsSnap.docs) {
+        organizationDocsById.set(orgDoc.id, { id: orgDoc.id, data: orgDoc.data() as Record<string, unknown> })
+      }
+      probeMembershipByDocumentId = true
+    }
+  }
+
   const contexts: Array<{
     organizationId: string
     organizationName: string
@@ -363,27 +420,35 @@ export const listMyOrganizations = onCall(async (request) => {
     permissionFlags: Record<string, boolean>
   }> = []
 
-  for (const orgDoc of orgsSnap.docs) {
-    const orgData = orgDoc.data() as { name?: string; ownerUserIds?: string[]; ownerUid?: string }
+  for (const orgDoc of organizationDocsById.values()) {
+    const orgData = orgDoc.data as { name?: string; ownerUserIds?: string[]; ownerUid?: string }
     const ownerByArray =
       (Array.isArray(orgData.ownerUserIds) && orgData.ownerUserIds.includes(uid)) || orgData.ownerUid === uid
     const memberRef = adminDb.doc(`organizations/${orgDoc.id}/members/${uid}`)
-    const memberSnap = await memberRef.get()
+    var memberData = memberDataByOrgId.get(orgDoc.id) ?? null
+    if (!memberData && probeMembershipByDocumentId) {
+      const memberSnap = await memberRef.get()
+      if (memberSnap.exists) {
+        memberData = memberSnap.data() as Record<string, unknown>
+        memberDataByOrgId.set(orgDoc.id, memberData)
+      }
+    }
+    const memberExists = Boolean(memberData)
 
-    if (!memberSnap.exists && !ownerByArray && !isPlatformAdmin) {
+    if (!memberExists && !ownerByArray && !isPlatformAdmin) {
       continue
     }
 
-    const memberData = memberSnap.exists ? (memberSnap.data() as Record<string, unknown>) : {}
-    const role = isPlatformAdmin ? "Owner" : normalizeMemberRole(memberData.role, ownerByArray)
-    const storeIds = Array.isArray(memberData.storeIds)
-      ? memberData.storeIds.filter((storeId): storeId is string => typeof storeId === "string")
+    const safeMemberData = memberData ?? {}
+    const role = isPlatformAdmin ? "Owner" : normalizeMemberRole(safeMemberData.role, ownerByArray)
+    const storeIds = Array.isArray(safeMemberData.storeIds)
+      ? safeMemberData.storeIds.filter((storeId): storeId is string => typeof storeId === "string")
       : []
-    const departmentIds = Array.isArray(memberData.departmentIds)
-      ? memberData.departmentIds.filter((departmentId): departmentId is string => typeof departmentId === "string")
+    const departmentIds = Array.isArray(safeMemberData.departmentIds)
+      ? safeMemberData.departmentIds.filter((departmentId): departmentId is string => typeof departmentId === "string")
       : []
-    const locationIds = Array.isArray(memberData.locationIds)
-      ? memberData.locationIds.filter((locationId): locationId is string => typeof locationId === "string")
+    const locationIds = Array.isArray(safeMemberData.locationIds)
+      ? safeMemberData.locationIds.filter((locationId): locationId is string => typeof locationId === "string")
       : []
     const permissionFlags =
       role === "Owner"
@@ -391,13 +456,13 @@ export const listMyOrganizations = onCall(async (request) => {
         : {
             ...permissionDefaultsForRole(role),
             ...(
-              typeof memberData.permissionFlags === "object" && memberData.permissionFlags
-                ? (memberData.permissionFlags as Record<string, boolean>)
+              typeof safeMemberData.permissionFlags === "object" && safeMemberData.permissionFlags
+                ? (safeMemberData.permissionFlags as Record<string, boolean>)
                 : {}
             )
           }
 
-    if (!memberSnap.exists && !isPlatformAdmin) {
+    if (!memberExists && !isPlatformAdmin) {
       await memberRef.set({
         organizationId: orgDoc.id,
         userId: uid,
@@ -408,14 +473,14 @@ export const listMyOrganizations = onCall(async (request) => {
         permissionFlags,
         createdAt: FieldValue.serverTimestamp()
       })
-    } else if (memberSnap.exists) {
+    } else if (memberExists) {
       const needsNormalization =
-        memberData.organizationId !== orgDoc.id ||
-        memberData.userId !== uid ||
-        memberData.role !== role ||
-        !Array.isArray(memberData.storeIds) ||
-        !Array.isArray(memberData.departmentIds) ||
-        !Array.isArray(memberData.locationIds)
+        safeMemberData.organizationId !== orgDoc.id ||
+        safeMemberData.userId !== uid ||
+        safeMemberData.role !== role ||
+        !Array.isArray(safeMemberData.storeIds) ||
+        !Array.isArray(safeMemberData.departmentIds) ||
+        !Array.isArray(safeMemberData.locationIds)
 
       if (needsNormalization) {
         await memberRef.set(
@@ -427,7 +492,7 @@ export const listMyOrganizations = onCall(async (request) => {
             departmentIds,
             locationIds,
             permissionFlags,
-            createdAt: memberData.createdAt ?? FieldValue.serverTimestamp()
+            createdAt: safeMemberData.createdAt ?? FieldValue.serverTimestamp()
           },
           { merge: true }
         )
@@ -1200,14 +1265,24 @@ export const computeFinancialHealth = onCall(async (request) => {
         .where("organizationId", "==", input.orgId)
         .where("storeId", "==", input.storeId)
     : adminDb.collectionGroup("inventoryBatches").where("organizationId", "==", input.orgId)
-  const wasteQuery = input.storeId
+  const wasteRecordsQuery = input.storeId
     ? adminDb
         .collectionGroup("wasteRecords")
         .where("organizationId", "==", input.orgId)
         .where("storeId", "==", input.storeId)
     : adminDb.collectionGroup("wasteRecords").where("organizationId", "==", input.orgId)
+  const wasteLegacyQuery = input.storeId
+    ? adminDb
+        .collectionGroup("waste")
+        .where("organizationId", "==", input.orgId)
+        .where("storeId", "==", input.storeId)
+    : adminDb.collectionGroup("waste").where("organizationId", "==", input.orgId)
 
-  const [batchesSnap, wasteSnap] = await Promise.all([batchesQuery.get(), wasteQuery.get()])
+  const [batchesSnap, wasteRecordsSnap, wasteLegacySnap] = await Promise.all([
+    batchesQuery.get(),
+    wasteRecordsQuery.get(),
+    wasteLegacyQuery.get()
+  ])
 
   batchesSnap.docs.forEach((batch) => {
     const data = batch.data() as { itemId?: string; quantity?: number; expiresAt?: { toDate?: () => Date } | Date }
@@ -1223,16 +1298,44 @@ export const computeFinancialHealth = onCall(async (request) => {
     }
   })
 
-  wasteSnap.docs.forEach((waste) => {
-    const data = waste.data() as { itemId?: string; quantity?: number; createdAt?: { toDate?: () => Date } | Date }
-    if (!data.itemId) return
-    const qty = Number(data.quantity ?? 0)
-    const price = itemPriceMap.get(data.itemId) ?? 0
-    const at = data.createdAt instanceof Date ? data.createdAt : data.createdAt?.toDate?.()
-    if (!at) return
-    if (at >= weekAgo) wasteCostWeek += qty * price
-    if (at >= monthAgo) wasteCostMonth += qty * price
-  })
+  const processedWasteKeys = new Set<string>()
+  const accumulateWasteCosts = (
+    docs: Array<{ id: string; data: () => Record<string, unknown> }>
+  ) => {
+    for (const waste of docs) {
+      const data = waste.data() as {
+        itemId?: string
+        storeId?: string
+        quantity?: number
+        createdAt?: { toDate?: () => Date } | Date
+        date?: { toDate?: () => Date } | Date
+      }
+      if (!data.itemId) continue
+
+      const storeScope = typeof data.storeId === "string" ? data.storeId : ""
+      const dedupeKey = `${storeScope}|${waste.id}`
+      if (processedWasteKeys.has(dedupeKey)) continue
+      processedWasteKeys.add(dedupeKey)
+
+      const qty = Number(data.quantity ?? 0)
+      const price = itemPriceMap.get(data.itemId) ?? 0
+      const createdAt =
+        data.createdAt instanceof Date
+          ? data.createdAt
+          : data.createdAt?.toDate?.()
+      const legacyDate =
+        data.date instanceof Date
+          ? data.date
+          : data.date?.toDate?.()
+      const at = createdAt ?? legacyDate
+      if (!at) continue
+      if (at >= weekAgo) wasteCostWeek += qty * price
+      if (at >= monthAgo) wasteCostMonth += qty * price
+    }
+  }
+
+  accumulateWasteCosts(wasteRecordsSnap.docs)
+  accumulateWasteCosts(wasteLegacySnap.docs)
 
   const overstocked = Array.from(onHandByItem.entries())
     .filter(([itemId, onHand]) => onHand > (itemMinMap.get(itemId) ?? 0) * 2)
@@ -1449,6 +1552,92 @@ export const setPlatformAdminClaim = onCall(async (request) => {
   if (!uid) throw new HttpsError("invalid-argument", "uid required")
   await adminAuth.setCustomUserClaims(uid, { platform_admin: enabled })
   return { ok: true }
+})
+
+export const resetUserCredentials = onCall(async (request) => {
+  const actorUid = requireAuth(request)
+  const input = (request.data ?? {}) as Record<string, unknown>
+  const orgId = typeof input.orgId === "string" ? input.orgId.trim() : ""
+  if (!orgId) {
+    throw new HttpsError("invalid-argument", "orgId is required.")
+  }
+
+  await requirePermission(orgId, actorUid, "resetUserCredentials")
+
+  const requestedTargetUserId = typeof input.targetUserId === "string" ? input.targetUserId.trim() : ""
+  const requestedTargetEmail = typeof input.targetEmail === "string" ? input.targetEmail.trim().toLowerCase() : ""
+  if (!requestedTargetUserId && !requestedTargetEmail) {
+    throw new HttpsError("invalid-argument", "Provide targetUserId or targetEmail.")
+  }
+
+  const memberSnapshot = await adminDb.collection(`organizations/${orgId}/members`).limit(2000).get()
+
+  let membershipDoc =
+    requestedTargetUserId
+      ? memberSnapshot.docs.find((memberDoc) => {
+          const data = memberDoc.data() as { userId?: string }
+          const memberUserId = typeof data.userId === "string" ? data.userId.trim() : memberDoc.id
+          return memberUserId === requestedTargetUserId
+        }) ?? null
+      : null
+
+  if (!membershipDoc && requestedTargetEmail) {
+    membershipDoc = memberSnapshot.docs.find((memberDoc) => {
+      const data = memberDoc.data() as { email?: string }
+      const email = typeof data.email === "string" ? data.email.trim().toLowerCase() : ""
+      return email === requestedTargetEmail
+    }) ?? null
+  }
+
+  if (!membershipDoc) {
+    throw new HttpsError("permission-denied", "Target user is not a member of this organization.")
+  }
+
+  const membershipData = membershipDoc.data() as { userId?: string; email?: string }
+  const targetUserId =
+    (typeof membershipData.userId === "string" && membershipData.userId.trim()) || membershipDoc.id
+
+  let userRecord: Awaited<ReturnType<typeof adminAuth.getUser>>
+  try {
+    userRecord = await adminAuth.getUser(targetUserId)
+  } catch {
+    throw new HttpsError("not-found", "Could not find the target auth account.")
+  }
+
+  const authEmail = typeof userRecord.email === "string" ? userRecord.email.trim().toLowerCase() : ""
+  const memberEmail = typeof membershipData.email === "string" ? membershipData.email.trim().toLowerCase() : ""
+  const targetEmail = authEmail || memberEmail || requestedTargetEmail
+  if (!targetEmail) {
+    throw new HttpsError("failed-precondition", "Target account is missing an email address.")
+  }
+
+  const revokeSessions = input.revokeSessions !== false
+  const generateResetLink = input.generateResetLink !== false
+
+  let resetLink: string | null = null
+  if (generateResetLink) {
+    resetLink = await adminAuth.generatePasswordResetLink(targetEmail)
+  }
+
+  if (revokeSessions) {
+    await adminAuth.revokeRefreshTokens(targetUserId)
+  }
+
+  await adminDb.doc(`organizations/${orgId}/members/${membershipDoc.id}`).set(
+    {
+      updatedAt: FieldValue.serverTimestamp()
+    },
+    { merge: true }
+  )
+
+  return {
+    ok: true,
+    orgId,
+    targetUserId,
+    targetEmail,
+    resetLink,
+    revokedSessions: revokeSessions
+  }
 })
 
 type SimpliPantriCatalogPayload = {
@@ -1740,3 +1929,9 @@ export const simpliPantriCatalogEnrich = onRequest(async (request, response) => 
     skipped: entries.length - stored
   })
 })
+
+export { simpliPantriReceiptConfirm, simpliPantriRetailContext } from "./simplipantri-retail.js"
+
+export { simpliPantriHouseholdCreate, simpliPantriHouseholdInvite, simpliPantriHouseholdJoin } from "./simplipantri-households.js"
+
+export { simpliPantriFriendInvite, simpliPantriFriendJoin, simpliPantriFriendSharing, simpliPantriSocialContext, simpliPantriPublishSharing, simpliPantriProgressConfirm } from "./simplipantri-social.js"

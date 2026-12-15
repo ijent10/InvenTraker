@@ -774,6 +774,15 @@ struct AddItemView: View {
             )
         }
 
+        if !normalizedUPC.isEmpty,
+           existingCatalogProduct == nil,
+           !session.canPerform(.manageCatalog) {
+            await submitUnknownUPCForReview(
+                upc: normalizedUPC,
+                item: item
+            )
+        }
+
         if !normalizedUPC.isEmpty, session.canPerform(.manageCatalog) {
             let draft = PendingCatalogDraft(
                 upc: normalizedUPC,
@@ -1039,6 +1048,24 @@ struct AddItemView: View {
             storeId: activeStoreId,
             hasPermission: session.canPerform(.manageCatalog)
         )
+    }
+
+    @MainActor
+    private func submitUnknownUPCForReview(
+        upc: String,
+        item: InventoryItem
+    ) async {
+        let submissionId = await catalogService.submitItemDraftForVerification(
+            organizationId: activeOrganizationId,
+            storeId: activeStoreId,
+            submittedByUid: session.firebaseUser?.id ?? "",
+            scannedUPC: upc,
+            draftPayload: CatalogInventoryImporter.submissionDraftPayload(from: item),
+            note: "Created from Add Item unknown scan."
+        )
+        catalogLookupMessage = submissionId == nil
+            ? "Saved item locally. Central review submission could not be sent right now."
+            : "Saved item locally and sent it for catalog review."
     }
 
     @MainActor

@@ -358,6 +358,7 @@ private struct TruckOrderDetailView: View {
         )
         let refs = AuditObjectRefs(
             organizationId: organizationId,
+            storeId: AppSettings.shared.normalizedActiveStoreID,
             itemId: nil,
             orderId: group.id,
             batchIds: []
@@ -923,6 +924,7 @@ struct GenerateOrderView: View {
         )
         let refs = AuditObjectRefs(
             organizationId: organizationId,
+            storeId: AppSettings.shared.normalizedActiveStoreID,
             itemId: nil,
             orderId: orderIDs.first,
             batchIds: []

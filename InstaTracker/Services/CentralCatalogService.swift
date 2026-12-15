@@ -136,6 +136,7 @@ enum CentralCatalogError: LocalizedError {
     case invalidUPC
     case missingUser
     case missingOrganization
+    case missingStore
     case missingPermission
 
     var errorDescription: String? {
@@ -146,6 +147,8 @@ enum CentralCatalogError: LocalizedError {
             return "A signed-in user is required."
         case .missingOrganization:
             return "An active organization is required."
+        case .missingStore:
+            return "An active store is required."
         case .missingPermission:
             return "You do not have permission to update catalog records."
         }
@@ -197,13 +200,12 @@ final class CentralCatalogService {
                         .document(upc)
                         .getDocument()
                     if let storeId, !storeId.isEmpty {
-                        storeSnapshot = try? await db.collection("organizations")
-                            .document(organizationId)
-                            .collection("stores")
-                            .document(storeId)
-                            .collection("catalog")
-                            .document(upc)
-                            .getDocument()
+                        storeSnapshot = try? await fetchStoreCatalogDocument(
+                            organizationId: organizationId,
+                            storeId: storeId,
+                            upc: upc,
+                            db: db
+                        )
                     }
                 }
 
@@ -259,7 +261,9 @@ final class CentralCatalogService {
         let normalizedOrgID = organizationId.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedStoreID = storeId.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedUID = submittedByUid.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedOrgID.isEmpty, !normalizedStoreID.isEmpty, !normalizedUID.isEmpty else { return nil }
+        guard isSyncableOrganizationId(normalizedOrgID),
+              !normalizedStoreID.isEmpty,
+              !normalizedUID.isEmpty else { return nil }
 
         let normalizedUPC = normalizeUPC(scannedUPC)
         let submittedName: String = {
@@ -361,8 +365,12 @@ final class CentralCatalogService {
         hasPermission: Bool
     ) async throws -> String {
         guard let editorUid, !editorUid.isEmpty else { throw CentralCatalogError.missingUser }
-        guard let editorOrganizationId, !editorOrganizationId.isEmpty else {
+        guard let editorOrganizationId, isSyncableOrganizationId(editorOrganizationId) else {
             throw CentralCatalogError.missingOrganization
+        }
+        let normalizedStoreID = storeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedStoreID.isEmpty else {
+            throw CentralCatalogError.missingStore
         }
         guard hasPermission else { throw CentralCatalogError.missingPermission }
 
@@ -397,7 +405,7 @@ final class CentralCatalogService {
             thumbnailBase64: optimizedThumbnailBase64(from: thumbnailData),
             updatedByUid: editorUid,
             updatedAt: Date(),
-            storeId: storeId
+            storeId: normalizedStoreID
         )
 
 #if canImport(FirebaseFirestore)
@@ -451,8 +459,12 @@ final class CentralCatalogService {
         let upc = normalizeUPC(rawUPC)
         guard !upc.isEmpty else { throw CentralCatalogError.invalidUPC }
         guard let editorUid, !editorUid.isEmpty else { throw CentralCatalogError.missingUser }
-        guard let editorOrganizationId, !editorOrganizationId.isEmpty else {
+        guard let editorOrganizationId, isSyncableOrganizationId(editorOrganizationId) else {
             throw CentralCatalogError.missingOrganization
+        }
+        let normalizedStoreID = storeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedStoreID.isEmpty else {
+            throw CentralCatalogError.missingStore
         }
         guard hasPermission else { throw CentralCatalogError.missingPermission }
 
@@ -468,7 +480,7 @@ final class CentralCatalogService {
         let existing = try await product(
             forUPC: upc,
             organizationId: editorOrganizationId,
-            storeId: storeId
+            storeId: normalizedStoreID
         )
         let thumbnailBase64 = optimizedThumbnailBase64(from: thumbnailData) ?? existing?.thumbnailBase64
 
@@ -506,7 +518,7 @@ final class CentralCatalogService {
         )
         let store = StoreCatalogDocument(
             upc: upc,
-            storeId: storeId,
+            storeId: normalizedStoreID,
             minimumQuantity: max(0, minimumQuantity),
             department: cleaned(storeDepartment),
             departmentLocation: cleaned(storeDepartmentLocation),
@@ -533,13 +545,26 @@ final class CentralCatalogService {
                 .document(upc)
             try batch.setData(from: company, forDocument: companyRef)
 
-            let storeRef = db.collection("organizations")
+            let legacyStoreRef = db.collection("organizations")
                 .document(editorOrganizationId)
                 .collection("stores")
-                .document(storeId)
+                .document(normalizedStoreID)
                 .collection("catalog")
                 .document(upc)
-            try batch.setData(from: store, forDocument: storeRef)
+            try batch.setData(from: store, forDocument: legacyStoreRef)
+
+            if let canonicalStoreRef = await resolveCanonicalStoreDocumentReference(
+                organizationId: editorOrganizationId,
+                storeId: normalizedStoreID,
+                db: db
+            ) {
+                let canonicalStoreCatalogRef = canonicalStoreRef
+                    .collection("catalog")
+                    .document(upc)
+                if canonicalStoreCatalogRef.path != legacyStoreRef.path {
+                    try batch.setData(from: store, forDocument: canonicalStoreCatalogRef)
+                }
+            }
 
             try await batch.commit()
         } else {
@@ -555,7 +580,7 @@ final class CentralCatalogService {
             company: company,
             store: store,
             organizationId: editorOrganizationId,
-            storeId: storeId
+            storeId: normalizedStoreID
         )
     }
 
@@ -645,6 +670,12 @@ final class CentralCatalogService {
     private func cleaned(_ value: String?) -> String? {
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func isSyncableOrganizationId(_ rawOrganizationId: String) -> Bool {
+        let normalized = rawOrganizationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return false }
+        return normalized.lowercased() != "local-default"
     }
 
     private func loadGlobalFallback() -> [String: GlobalCatalogDocument] {
@@ -796,6 +827,98 @@ final class CentralCatalogService {
             return date
         }
         return Date()
+    }
+
+    private func sanitizeStoreIdentifier(_ rawStoreID: String) -> String {
+        let trimmed = rawStoreID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains("/") {
+            return trimmed
+                .split(separator: "/")
+                .map(String.init)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .last(where: { !$0.isEmpty }) ?? ""
+        }
+        return trimmed
+    }
+
+    private func resolveCanonicalStoreDocumentReference(
+        organizationId: String,
+        storeId: String,
+        db: Firestore
+    ) async -> DocumentReference? {
+        let normalizedStoreID = sanitizeStoreIdentifier(storeId)
+        guard !normalizedStoreID.isEmpty else { return nil }
+
+        if let groupedSnapshot = try? await db.collectionGroup("stores")
+            .whereField("organizationId", isEqualTo: organizationId)
+            .whereField(FieldPath.documentID(), isEqualTo: normalizedStoreID)
+            .limit(to: 8)
+            .getDocuments(),
+           !groupedSnapshot.documents.isEmpty {
+            let preferred = groupedSnapshot.documents.first {
+                let path = $0.reference.path
+                return path.contains("/regions/") && path.contains("/districts/")
+            } ?? groupedSnapshot.documents[0]
+            return preferred.reference
+        }
+
+        let orgRef = db.collection("organizations").document(organizationId)
+        if let regionsSnapshot = try? await orgRef.collection("regions").getDocuments() {
+            for regionDoc in regionsSnapshot.documents {
+                if let districtsSnapshot = try? await regionDoc.reference.collection("districts").getDocuments() {
+                    for districtDoc in districtsSnapshot.documents {
+                        let storeRef = districtDoc.reference.collection("stores").document(normalizedStoreID)
+                        if let storeDoc = try? await storeRef.getDocument(), storeDoc.exists {
+                            return storeRef
+                        }
+                    }
+                }
+            }
+        }
+
+        let legacyStoreRef = orgRef.collection("stores").document(normalizedStoreID)
+        if let legacyStoreDoc = try? await legacyStoreRef.getDocument(), legacyStoreDoc.exists {
+            return legacyStoreRef
+        }
+        return nil
+    }
+
+    private func fetchStoreCatalogDocument(
+        organizationId: String,
+        storeId: String,
+        upc: String,
+        db: Firestore
+    ) async throws -> DocumentSnapshot? {
+        let normalizedStoreID = sanitizeStoreIdentifier(storeId)
+        guard !normalizedStoreID.isEmpty else { return nil }
+
+        let legacySnapshot = try? await db.collection("organizations")
+            .document(organizationId)
+            .collection("stores")
+            .document(normalizedStoreID)
+            .collection("catalog")
+            .document(upc)
+            .getDocument()
+
+        if let canonicalStoreRef = await resolveCanonicalStoreDocumentReference(
+            organizationId: organizationId,
+            storeId: normalizedStoreID,
+            db: db
+        ) {
+            let canonicalSnapshot = try? await canonicalStoreRef
+                .collection("catalog")
+                .document(upc)
+                .getDocument()
+            if canonicalSnapshot?.exists == true {
+                return canonicalSnapshot
+            }
+        }
+
+        if legacySnapshot?.exists == true {
+            return legacySnapshot
+        }
+        return nil
     }
 #endif
 

@@ -1,8 +1,5 @@
 import Foundation
 import SwiftData
-#if canImport(UIKit)
-import UIKit
-#endif
 
 struct InventorySharePayload: Codable {
     var version: Int
@@ -338,28 +335,15 @@ enum InventoryShareService {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    @MainActor
-    private static func optimizedPictures(from pictures: [Data]) -> [Data] {
+    nonisolated private static func optimizedPictures(from pictures: [Data]) -> [Data] {
         pictures.compactMap(optimizedImageData(from:))
     }
 
-    @MainActor
-    private static func optimizedImageData(from data: Data) -> Data? {
-        #if canImport(UIKit)
-        guard let image = UIImage(data: data) else { return data }
-        let maxDimension: CGFloat = 1024
-        let sourceSize = image.size
-        let maxSide = max(sourceSize.width, sourceSize.height)
-        let scale = maxSide > 0 ? min(1, maxDimension / maxSide) : 1
-        let targetSize = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
-
-        let renderer = UIGraphicsImageRenderer(size: targetSize)
-        let resized = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }
-        return resized.jpegData(compressionQuality: 0.75) ?? data
-        #else
-        return data
-        #endif
+    nonisolated private static func optimizedImageData(from data: Data) -> Data? {
+        ImagePipeline.optimizedPhotoData(
+            from: data,
+            maxDimension: 1024,
+            maxBytes: 360_000
+        )
     }
 }

@@ -83,8 +83,7 @@ final class RealtimeNotificationFeedService: ObservableObject {
             listeningStoreId == normalizedStoreId,
             listeningUserId == user.id,
             listeningRole == role,
-            listeningRoleTitle == normalizedRoleTitle,
-            !notifications.isEmpty
+            listeningRoleTitle == normalizedRoleTitle
         {
             refreshUnreadCount()
             return

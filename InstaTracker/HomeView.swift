@@ -4,6 +4,7 @@ import SwiftData
 /// Home screen with modular sections and quick insights.
 /// Users can customize section order.
 struct HomeView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var session: AccountSessionStore
     @Environment(\.colorScheme) private var colorScheme
     @Query private var items: [InventoryItem]
@@ -18,6 +19,7 @@ struct HomeView: View {
     @State private var dismissedNotificationIDs: Set<String> = []
     @State private var lastNotificationFeedSignature = ""
     @State private var hidesTopBar = false
+    @State private var inventoryDashboard = HomeInventoryDashboardSnapshot.empty
 
     private var editableVisibleSectionOrder: [HomeSection] {
         sectionOrder.filter { session.canView($0.appModule) }
@@ -66,9 +68,32 @@ struct HomeView: View {
         }
     }
 
-    private var homeNotifications: [HomeNotification] {
+    private var dashboardSnapshot: HomeDashboardSnapshot {
         let now = Date()
-        let remoteAnnouncements: [HomeNotification] = notificationFeed.notifications.compactMap { entry in
+        let todos = scopedTodos
+        let productionProducts = scopedProductionProducts
+        let incompleteTodoCount = todos.filter { !$0.isCompleted }.count
+
+        return HomeDashboardSnapshot(
+            stockedItemCount: inventoryDashboard.stockedItemCount,
+            activeProductCount: productionProducts.filter(\.isActive).count,
+            prepackagedItemCount: inventoryDashboard.prepackagedItemCount,
+            expiringSoonCount: inventoryDashboard.expiringSoonCount,
+            needsOrderingCount: inventoryDashboard.needsOrderingCount,
+            incompleteTodoCount: incompleteTodoCount,
+            notifications: inventoryDashboard.notifications + buildTodoNotifications(now: now, scopedTodos: todos)
+        )
+    }
+
+    private func allHomeNotifications(for snapshot: HomeDashboardSnapshot) -> [HomeNotification] {
+        var notifications = snapshot.notifications
+        notifications.append(contentsOf: buildRemoteNotifications())
+        let sorted = notifications.sorted(by: { $0.createdAt > $1.createdAt })
+        return Array(sorted.prefix(30))
+    }
+
+    private func buildRemoteNotifications() -> [HomeNotification] {
+        notificationFeed.notifications.compactMap { entry in
             let scheduledLabel: String = {
                 guard entry.isScheduled, let scheduledFor = entry.scheduledFor else { return entry.body }
                 let prefix = entry.status == "queued" || entry.status == "scheduled" ? "Scheduled" : "Sent"
@@ -84,46 +109,10 @@ struct HomeView: View {
                 action: entry.canRemove ? .remove : .dismiss
             )
         }
+    }
 
-        let expiringSoon = scopedItems
-            .filter { !$0.isArchived }
-            .compactMap { item -> HomeNotification? in
-                guard let soonestBatch = item.batches
-                    .filter({
-                        let days = Calendar.current.dateComponents([.day], from: now, to: $0.expirationDate).day ?? 999
-                        return days >= 0 && days <= settings.expirationNotificationDays
-                    })
-                    .sorted(by: { $0.expirationDate < $1.expirationDate })
-                    .first
-                else { return nil }
-
-                let days = Calendar.current.dateComponents([.day], from: now, to: soonestBatch.expirationDate).day ?? 0
-                return HomeNotification(
-                    id: "exp-\(item.id.uuidString)-\(soonestBatch.expirationDate.timeIntervalSince1970)",
-                    title: "\(item.name) expiring soon",
-                    subtitle: "Expires in \(days) day(s) • \(soonestBatch.quantity.formattedQuantity()) \(item.unit.rawValue)",
-                    icon: "clock.badge.exclamationmark",
-                    tint: .orange,
-                    createdAt: now,
-                    action: .dismiss
-                )
-            }
-
-        let lowStock = scopedItems
-            .filter { !$0.isArchived && $0.totalQuantity < $0.minimumQuantity }
-            .map { item in
-                HomeNotification(
-                    id: "low-\(item.id.uuidString)",
-                    title: "Low stock: \(item.name)",
-                    subtitle: "\(item.totalQuantity.formattedQuantity()) / min \(item.minimumQuantity.formattedQuantity()) \(item.unit.rawValue)",
-                    icon: "exclamationmark.triangle.fill",
-                    tint: .red,
-                    createdAt: now,
-                    action: .dismiss
-                )
-            }
-
-        let dueTodos: [HomeNotification] = Array(scopedTodos
+    private func buildTodoNotifications(now: Date, scopedTodos: [ToDoItem]) -> [HomeNotification] {
+        Array(scopedTodos
             .filter { !$0.isCompleted }
             .sorted(by: { $0.date < $1.date })
             .prefix(8)
@@ -138,21 +127,13 @@ struct HomeView: View {
                     action: .dismiss
                 )
             })
-
-        var all = [HomeNotification]()
-        all.append(contentsOf: remoteAnnouncements)
-        all.append(contentsOf: dueTodos)
-        all.append(contentsOf: expiringSoon)
-        all.append(contentsOf: lowStock)
-        let sorted = all.sorted(by: { $0.createdAt > $1.createdAt })
-        return Array(sorted.prefix(30))
     }
 
-    private var visibleNotifications: [HomeNotification] {
-        homeNotifications.filter { !dismissedNotificationIDs.contains($0.id) }
+    private func visibleNotifications(from notifications: [HomeNotification]) -> [HomeNotification] {
+        notifications.filter { !dismissedNotificationIDs.contains($0.id) }
     }
 
-    private var notificationBadgeCount: Int {
+    private func notificationBadgeCount(visibleNotifications: [HomeNotification]) -> Int {
         if notificationFeed.unreadCount > 0 {
             return min(notificationFeed.unreadCount, 999)
         }
@@ -174,6 +155,9 @@ struct HomeView: View {
     }
     
     var body: some View {
+        let snapshot = dashboardSnapshot
+        let visibleNotifications = visibleNotifications(from: allHomeNotifications(for: snapshot))
+
         ScrollView {
             GeometryReader { proxy in
                 Color.clear.preference(
@@ -248,9 +232,7 @@ struct HomeView: View {
                     ForEach(tileSectionOrder, id: \.self) { section in
                         HomeSectionCard(
                             section: section,
-                            items: scopedItems,
-                            productionProducts: scopedProductionProducts,
-                            todos: scopedTodos,
+                            snapshot: snapshot,
                             accentColor: settings.accentColor,
                             moduleIconStyle: moduleIconStyle
                         )
@@ -270,7 +252,7 @@ struct HomeView: View {
                         showingNotifications = true
                     } label: {
                         NotificationBellButton(
-                            count: notificationBadgeCount,
+                            count: notificationBadgeCount(visibleNotifications: visibleNotifications),
                             tint: settings.accentColor
                         )
                     }
@@ -353,20 +335,31 @@ struct HomeView: View {
                 if sectionOrder.isEmpty {
                     sectionOrder = settings.homeSectionOrder
                 }
+                refreshInventoryDashboard()
                 loadDismissedNotifications()
                 startNotificationFeedIfNeeded()
             }
             .onChange(of: session.activeOrganizationId) { _, _ in
+                refreshInventoryDashboard()
                 loadDismissedNotifications()
                 startNotificationFeedIfNeeded()
             }
             .onChange(of: settings.normalizedActiveStoreID) { _, _ in
+                refreshInventoryDashboard()
                 loadDismissedNotifications()
                 startNotificationFeedIfNeeded()
+            }
+            .onChange(of: settings.expirationNotificationDays) { _, _ in
+                refreshInventoryDashboard()
             }
             .onChange(of: session.firebaseUser?.id) { _, _ in
                 loadDismissedNotifications()
                 startNotificationFeedIfNeeded()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    refreshInventoryDashboard()
+                }
             }
             .onChange(of: session.activeMembership?.role) { _, _ in
                 startNotificationFeedIfNeeded()
@@ -376,6 +369,11 @@ struct HomeView: View {
                     notificationFeed.markAllRead()
                 }
             }
+    }
+
+    private func refreshInventoryDashboard() {
+        let now = Date()
+        inventoryDashboard = HomeInventoryDashboardSnapshot(items: scopedItems, now: now, expirationNotificationDays: settings.expirationNotificationDays)
     }
 
     private var dismissedNotificationStorageKey: String {
@@ -411,9 +409,10 @@ struct HomeView: View {
     }
 
     private func clearAllNotifications() {
-        guard !visibleNotifications.isEmpty else { return }
+        let notifications = visibleNotifications(from: allHomeNotifications(for: dashboardSnapshot))
+        guard !notifications.isEmpty else { return }
         var remoteIDs: [String] = []
-        for notification in visibleNotifications {
+        for notification in notifications {
             dismissedNotificationIDs.insert(notification.id)
             if let remoteID = notification.remoteNotificationID {
                 remoteIDs.append(remoteID)
@@ -455,13 +454,117 @@ private struct HomeScrollOffsetKey: PreferenceKey {
     }
 }
 
+private struct HomeInventoryDashboardSnapshot {
+    let stockedItemCount: Int
+    let prepackagedItemCount: Int
+    let expiringSoonCount: Int
+    let needsOrderingCount: Int
+    let notifications: [HomeNotification]
+
+    static let empty = HomeInventoryDashboardSnapshot(
+        stockedItemCount: 0,
+        prepackagedItemCount: 0,
+        expiringSoonCount: 0,
+        needsOrderingCount: 0,
+        notifications: []
+    )
+
+    init(
+        stockedItemCount: Int,
+        prepackagedItemCount: Int,
+        expiringSoonCount: Int,
+        needsOrderingCount: Int,
+        notifications: [HomeNotification]
+    ) {
+        self.stockedItemCount = stockedItemCount
+        self.prepackagedItemCount = prepackagedItemCount
+        self.expiringSoonCount = expiringSoonCount
+        self.needsOrderingCount = needsOrderingCount
+        self.notifications = notifications
+    }
+
+    init(items: [InventoryItem], now: Date, expirationNotificationDays: Int) {
+        let calendar = Calendar.current
+        let activeItems = items.filter { !$0.isArchived }
+        let stockedItems = activeItems.filter { !$0.batches.isEmpty && $0.totalQuantity > 0 }
+        var expiringSoonCount = 0
+        var needsOrderingCount = 0
+        var notifications: [HomeNotification] = []
+
+        for item in stockedItems {
+            if item.totalQuantity < item.minimumQuantity {
+                needsOrderingCount += 1
+                notifications.append(
+                    HomeNotification(
+                        id: "low-\(item.id.uuidString)",
+                        title: "Low stock: \(item.name)",
+                        subtitle: "\(item.totalQuantity.formattedQuantity()) / min \(item.minimumQuantity.formattedQuantity()) \(item.unit.rawValue)",
+                        icon: "exclamationmark.triangle.fill",
+                        tint: .red,
+                        createdAt: now,
+                        action: .dismiss
+                    )
+                )
+            }
+
+            var earliestDashboardExpiration: Date?
+            var soonestNotificationBatch: Batch?
+            for batch in item.batches {
+                let days = calendar.dateComponents([.day], from: now, to: batch.expirationDate).day ?? 999
+                guard days >= 0 else { continue }
+                if days <= 7,
+                   earliestDashboardExpiration == nil || batch.expirationDate < earliestDashboardExpiration! {
+                    earliestDashboardExpiration = batch.expirationDate
+                }
+                if days <= expirationNotificationDays,
+                   soonestNotificationBatch == nil || batch.expirationDate < soonestNotificationBatch!.expirationDate {
+                    soonestNotificationBatch = batch
+                }
+            }
+
+            if earliestDashboardExpiration != nil {
+                expiringSoonCount += 1
+            }
+
+            if let soonestNotificationBatch {
+                let days = calendar.dateComponents([.day], from: now, to: soonestNotificationBatch.expirationDate).day ?? 0
+                notifications.append(
+                    HomeNotification(
+                        id: "exp-\(item.id.uuidString)-\(soonestNotificationBatch.expirationDate.timeIntervalSince1970)",
+                        title: "\(item.name) expiring soon",
+                        subtitle: "Expires in \(days) day(s) • \(soonestNotificationBatch.quantity.formattedQuantity()) \(item.unit.rawValue)",
+                        icon: "clock.badge.exclamationmark",
+                        tint: .orange,
+                        createdAt: now,
+                        action: .dismiss
+                    )
+                )
+            }
+        }
+
+        self.stockedItemCount = stockedItems.count
+        self.prepackagedItemCount = activeItems.filter(\.isPrepackaged).count
+        self.expiringSoonCount = expiringSoonCount
+        self.needsOrderingCount = needsOrderingCount
+        self.notifications = notifications
+    }
+}
+
+private struct HomeDashboardSnapshot {
+    let stockedItemCount: Int
+    let activeProductCount: Int
+    let prepackagedItemCount: Int
+    let expiringSoonCount: Int
+    let needsOrderingCount: Int
+    let incompleteTodoCount: Int
+    let notifications: [HomeNotification]
+}
+
 /// Individual section card on home screen
 /// Shows icon, title, and quick insight
-struct HomeSectionCard: View {
+private struct HomeSectionCard: View {
     let section: HomeSection
-    let items: [InventoryItem]
-    let productionProducts: [ProductionProduct]
-    let todos: [ToDoItem]
+    fileprivate let snapshot: HomeDashboardSnapshot
     let accentColor: Color
     let moduleIconStyle: ModuleIconStyle
     
@@ -513,44 +616,33 @@ struct HomeSectionCard: View {
     }
     
     var insightText: String {
-        let activeItems = items.filter { !$0.isArchived }
-        let stockedItems = activeItems.filter { !$0.batches.isEmpty && $0.totalQuantity > 0 }
-        
         switch section {
         case .inventory:
-            return "\(stockedItems.count) active items"
+            return "\(snapshot.stockedItemCount) active items"
         case .production:
-            let activeProducts = productionProducts.filter(\.isActive).count
-            return activeProducts == 0 ? "Set up production items" : "\(activeProducts) products planned"
+            return snapshot.activeProductCount == 0 ? "Set up production items" : "\(snapshot.activeProductCount) products planned"
         case .chopUp:
-            let prepackagedCount = activeItems.filter(\.isPrepackaged).count
-            return "\(prepackagedCount) prepackaged items ready"
+            return "\(snapshot.prepackagedItemCount) prepackaged items ready"
             
         case .spotCheck:
             return "Quick inventory count + expiry check"
+        case .restock:
+            return "Count floor stock and refill from back stock"
 
         case .healthChecks:
             return "Assigned quality + safety questionnaires"
             
         case .expiration:
-            let expiringSoon = stockedItems.filter { item in
-                item.batches.contains { batch in
-                    let days = Calendar.current.dateComponents([.day], from: Date(), to: batch.expirationDate).day ?? 999
-                    return days <= 7 && days >= 0
-                }
-            }
-            return "\(expiringSoon.count) items expiring soon"
+            return "\(snapshot.expiringSoonCount) items expiring soon"
             
         case .waste:
             return "Track waste & spoilage"
             
         case .orders:
-            let needsOrdering = stockedItems.filter { $0.totalQuantity < $0.minimumQuantity }
-            return needsOrdering.isEmpty ? "Stock levels good" : "\(needsOrdering.count) items need ordering"
+            return snapshot.needsOrderingCount == 0 ? "Stock levels good" : "\(snapshot.needsOrderingCount) items need ordering"
             
         case .toDo:
-            let incomplete = todos.filter { !$0.isCompleted }
-            return "\(incomplete.count) tasks pending"
+            return "\(snapshot.incompleteTodoCount) tasks pending"
             
         case .received:
             return "Log incoming deliveries"
@@ -574,6 +666,8 @@ struct HomeSectionCard: View {
             ChopUpView()
         case .spotCheck:
             SpotCheckView()
+        case .restock:
+            RestockView()
         case .healthChecks:
             HealthChecksView()
         case .expiration:

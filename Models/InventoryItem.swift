@@ -1,6 +1,12 @@
 import Foundation
 import SwiftData
 
+struct InventoryCustomField: Codable, Hashable, Identifiable {
+    var id: String
+    var label: String
+    var value: String
+}
+
 /// Represents an item in the inventory system
 /// Each item can have multiple batches with different expiration dates
 @Model
@@ -30,6 +36,9 @@ final class InventoryItem {
     // Placement
     var department: String?
     var departmentLocation: String?
+    var notes: String = ""
+    var restockMaxQuantity: Double = 0
+    var customFieldsData: Data = Data()
     var isPrepackaged: Bool
     var rewrapsWithUniqueBarcode: Bool
     var reworkItemCode: String?
@@ -101,6 +110,9 @@ final class InventoryItem {
         quantityPerBox: Int = 1,
         department: String? = nil,
         departmentLocation: String? = nil,
+        notes: String = "",
+        restockMaxQuantity: Double = 0,
+        customFields: [InventoryCustomField] = [],
         isPrepackaged: Bool = false,
         rewrapsWithUniqueBarcode: Bool = false,
         reworkItemCode: String? = nil,
@@ -127,6 +139,9 @@ final class InventoryItem {
         self.quantityPerBox = quantityPerBox
         self.department = department
         self.departmentLocation = departmentLocation
+        self.notes = notes
+        self.restockMaxQuantity = max(0, restockMaxQuantity)
+        self.customFieldsData = (try? JSONEncoder().encode(customFields)) ?? Data()
         self.isPrepackaged = isPrepackaged
         self.rewrapsWithUniqueBarcode = rewrapsWithUniqueBarcode
         self.reworkItemCode = reworkItemCode
@@ -165,6 +180,29 @@ final class InventoryItem {
 
     var effectiveMaxReworkCount: Int {
         max(1, maxReworkCount)
+    }
+
+    var customFields: [InventoryCustomField] {
+        get {
+            guard !customFieldsData.isEmpty else { return [] }
+            return (try? JSONDecoder().decode([InventoryCustomField].self, from: customFieldsData)) ?? []
+        }
+        set {
+            let cleaned = newValue
+                .map {
+                    InventoryCustomField(
+                        id: $0.id.trimmingCharacters(in: .whitespacesAndNewlines),
+                        label: $0.label.trimmingCharacters(in: .whitespacesAndNewlines),
+                        value: $0.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
+                }
+                .filter { !$0.label.isEmpty && !$0.value.isEmpty }
+            customFieldsData = (try? JSONEncoder().encode(cleaned)) ?? Data()
+        }
+    }
+
+    var effectiveRestockMaxQuantity: Double {
+        restockMaxQuantity > 0 ? restockMaxQuantity : minimumQuantity
     }
     
     /// Total quantity across all batches

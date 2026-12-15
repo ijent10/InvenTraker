@@ -284,6 +284,7 @@ struct ReceivedView: View {
         )
         let refs = AuditObjectRefs(
             organizationId: organizationId,
+            storeId: item.storeId,
             itemId: item.id.uuidString,
             orderId: matchingOrder.id.uuidString,
             batchIds: []
@@ -358,6 +359,7 @@ struct ReceivedView: View {
                 )
                 let refs = AuditObjectRefs(
                     organizationId: organizationId,
+                    storeId: order.storeId,
                     itemId: order.itemIDSnapshot?.uuidString,
                     orderId: order.id.uuidString,
                     batchIds: []
@@ -646,6 +648,7 @@ struct ReceivedQuantityView: View {
                         )
                         let refs = AuditObjectRefs(
                             organizationId: organizationId,
+                            storeId: item.storeId,
                             itemId: item.id.uuidString,
                             orderId: nil,
                             batchIds: [batch.id.uuidString]

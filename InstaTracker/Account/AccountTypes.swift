@@ -167,6 +167,7 @@ enum AuditActionType: String, Codable, CaseIterable {
 
 struct AuditObjectRefs: Codable, Hashable {
     var organizationId: String
+    var storeId: String? = nil
     var itemId: String?
     var orderId: String?
     var batchIds: [String]

@@ -125,9 +125,12 @@ struct AppEntryView: View {
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else {
                 InventoryStateSyncService.shared.stopRealtimeInventorySync()
+                ImagePipeline.clearThumbnailCache()
                 return
             }
             Task {
+                await session.revalidateAuthSession()
+                await session.refreshAccessContextIfNeeded(force: false)
                 await ActionSyncService.shared.appDidBecomeActive(
                     organizationId: session.activeOrganizationId,
                     modelContext: modelContext,
@@ -146,6 +149,8 @@ struct AppEntryView: View {
         .onReceive(periodicSyncTimer) { _ in
             guard scenePhase == .active else { return }
             Task {
+                await session.revalidateAuthSession()
+                await session.refreshAccessContextIfNeeded(force: false)
                 await ActionSyncService.shared.appDidBecomeActive(
                     organizationId: session.activeOrganizationId,
                     modelContext: modelContext,

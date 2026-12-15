@@ -1,5 +1,18 @@
 import SwiftUI
 
+private func normalizedStoreIdentifier(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    if trimmed.contains("/") {
+        return trimmed
+            .split(separator: "/")
+            .map(String.init)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .last(where: { !$0.isEmpty }) ?? ""
+    }
+    return trimmed
+}
+
 private enum QuantityFormatterCache {
     private static var cache: [Int: NumberFormatter] = [:]
     private static let lock = NSLock()
@@ -29,17 +42,17 @@ extension Double {
 
 extension InventoryItem {
     func belongsToStore(_ activeStoreID: String) -> Bool {
-        let normalizedActive = activeStoreID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedActive = normalizedStoreIdentifier(activeStoreID)
         guard !normalizedActive.isEmpty else { return false }
 
-        let normalizedItemStore = storeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedItemStore = normalizedStoreIdentifier(storeId)
         if !normalizedItemStore.isEmpty {
             return normalizedItemStore == normalizedActive
         }
 
         // Legacy compatibility: item storeId may be blank while batches are already scoped.
         let batchStoreIDs = batches
-            .map { $0.storeId.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map { normalizedStoreIdentifier($0.storeId) }
             .filter { !$0.isEmpty }
         if !batchStoreIDs.isEmpty {
             return batchStoreIDs.contains(normalizedActive)
@@ -58,6 +71,36 @@ extension InventoryItem {
             .filter { $0.stockArea == .frontOfHouse }
             .reduce(0) { $0 + $1.quantity }
     }
+
+    var restockPullRecommendation: Double {
+        let target = max(frontStockQuantity, effectiveRestockMaxQuantity)
+        let needed = max(0, target - frontStockQuantity)
+        return min(needed, max(0, backStockQuantity))
+    }
+
+    var shouldAppearInRestockSuggestions: Bool {
+        backStockQuantity > 0
+    }
+
+    var hasPlacementDetails: Bool {
+        let department = department?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let location = departmentLocation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !department.isEmpty || !location.isEmpty
+    }
+
+    var hasCustomMetadata: Bool {
+        let cleanedNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !cleanedNotes.isEmpty || restockMaxQuantity > 0 || !customFields.isEmpty
+    }
+
+    var hasVendorOrderingDetails: Bool {
+        vendor != nil ||
+        minimumQuantity > 0 ||
+        quantityPerBox > 1 ||
+        price > 0 ||
+        hasExpiration ||
+        unit != .pieces
+    }
 }
 
 protocol StoreScopedEntity {
@@ -66,9 +109,9 @@ protocol StoreScopedEntity {
 
 extension StoreScopedEntity {
     func belongsToStore(_ activeStoreID: String) -> Bool {
-        let normalizedActive = activeStoreID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedActive = normalizedStoreIdentifier(activeStoreID)
         guard !normalizedActive.isEmpty else { return false }
-        return storeId.trimmingCharacters(in: .whitespacesAndNewlines) == normalizedActive
+        return normalizedStoreIdentifier(storeId) == normalizedActive
     }
 }
 
@@ -116,9 +159,9 @@ extension Array where Element == Int {
 }
 
 func storeMatches(_ candidateStoreID: String?, _ activeStoreID: String) -> Bool {
-    let normalizedActive = activeStoreID.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalizedActive = normalizedStoreIdentifier(activeStoreID)
     guard !normalizedActive.isEmpty else { return false }
-    let normalizedCandidate = candidateStoreID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let normalizedCandidate = normalizedStoreIdentifier(candidateStoreID ?? "")
     return !normalizedCandidate.isEmpty && normalizedCandidate == normalizedActive
 }
 

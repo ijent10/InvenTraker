@@ -66,6 +66,17 @@ private struct HealthCheckForm: Identifiable, Hashable {
     var isActive: Bool
 }
 
+private struct HealthCheckResponseEntry: Identifiable, Hashable {
+    let id: String
+    let healthCheckId: String
+    let healthCheckTitle: String
+    let submittedByUid: String
+    let submittedByName: String
+    let roleTitle: String
+    let submittedAt: Date
+    let answers: [String: String]
+}
+
 private enum HealthAnswerValue: Hashable {
     case text(String)
     case number(String)
@@ -95,6 +106,7 @@ private enum HealthAnswerValue: Hashable {
 @MainActor
 private final class HealthChecksViewModel: ObservableObject {
     @Published private(set) var forms: [HealthCheckForm] = []
+    @Published private(set) var responsesByFormId: [String: [HealthCheckResponseEntry]] = [:]
     @Published private(set) var isLoading = false
     @Published private(set) var isSubmitting = false
     @Published var statusMessage: String?
@@ -107,6 +119,7 @@ private final class HealthChecksViewModel: ObservableObject {
     ) async {
         guard !organizationId.isEmpty else {
             forms = []
+            responsesByFormId = [:]
             return
         }
         isLoading = true
@@ -127,9 +140,23 @@ private final class HealthChecksViewModel: ObservableObject {
             forms = filtered.sorted { lhs, rhs in
                 lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
             }
+            if !storeId.isEmpty {
+                do {
+                    let responses = try await HealthChecksRemoteService.fetchResponses(
+                        organizationId: organizationId,
+                        storeId: storeId
+                    )
+                    responsesByFormId = Dictionary(grouping: responses, by: { $0.healthCheckId })
+                } catch {
+                    responsesByFormId = [:]
+                }
+            } else {
+                responsesByFormId = [:]
+            }
             errorMessage = nil
         } catch {
             forms = []
+            responsesByFormId = [:]
             errorMessage = "Could not load health checks."
         }
     }
@@ -198,6 +225,14 @@ private final class HealthChecksViewModel: ObservableObject {
         errorMessage = nil
     }
 
+    func responses(for formId: String) -> [HealthCheckResponseEntry] {
+        responsesByFormId[formId] ?? []
+    }
+
+    func lastCompletedDate(for formId: String) -> Date? {
+        responsesByFormId[formId]?.first?.submittedAt
+    }
+
     private func resolvedMetricKey(for question: HealthCheckQuestion) -> String {
         let explicit = question.metricKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !explicit.isEmpty { return explicit }
@@ -219,6 +254,7 @@ struct HealthChecksView: View {
     @StateObject private var viewModel = HealthChecksViewModel()
 
     @State private var activeForm: HealthCheckForm?
+    @State private var historyForm: HealthCheckForm?
     @State private var draftAnswers: [String: HealthAnswerValue] = [:]
 
     private var activeOrganizationId: String {
@@ -339,6 +375,25 @@ struct HealthChecksView: View {
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
+                                if let lastCompleted = viewModel.lastCompletedDate(for: form.id) {
+                                    Text("Last completed - \(lastCompleted.formatted(date: .abbreviated, time: .shortened))")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("Last completed - Not completed yet")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !viewModel.responses(for: form.id).isEmpty {
+                                    Button {
+                                        historyForm = form
+                                    } label: {
+                                        Label("View Last Responses", systemImage: "clock.arrow.circlepath")
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .tint(settings.accentColor)
+                                }
                                 Button {
                                     draftAnswers = viewModel.prefilledAnswers(for: form, metrics: metricValues)
                                     activeForm = form
@@ -378,6 +433,14 @@ struct HealthChecksView: View {
         .refreshable {
             await refresh()
         }
+        .sheet(item: $historyForm) { form in
+            NavigationStack {
+                HealthCheckHistorySheet(
+                    formTitle: form.title,
+                    responses: viewModel.responses(for: form.id)
+                )
+            }
+        }
         .sheet(item: $activeForm) { form in
             NavigationStack {
                 HealthCheckRunSheet(
@@ -412,6 +475,74 @@ struct HealthChecksView: View {
             storeId: activeStoreId,
             membership: session.activeMembership
         )
+    }
+}
+
+private struct HealthCheckHistorySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let formTitle: String
+    let responses: [HealthCheckResponseEntry]
+
+    var body: some View {
+        List {
+            if responses.isEmpty {
+                Section {
+                    Text("No responses recorded yet.")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                ForEach(responses.prefix(20)) { response in
+                    Section {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(response.submittedAt.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Text("Completed by \(response.submittedByName.isEmpty ? (response.submittedByUid.isEmpty ? "Unknown" : response.submittedByUid) : response.submittedByName)")
+                                .font(.subheadline)
+                            if !response.roleTitle.isEmpty {
+                                Text(response.roleTitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            ForEach(response.answers.keys.sorted(), id: \.self) { key in
+                                let value = response.answers[key] ?? ""
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(key)
+                                        .font(.caption.weight(.semibold))
+                                    Text(value)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Response History")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Close") {
+                    dismiss()
+                }
+            }
+        }
+        .safeAreaInset(edge: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(formTitle)
+                    .font(.headline)
+                Text("\(responses.count) recent response(s)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+            .background(.ultraThinMaterial)
+        }
     }
 }
 
@@ -696,6 +827,56 @@ private enum HealthChecksRemoteService {
         #endif
     }
 
+    static func fetchResponses(
+        organizationId: String,
+        storeId: String
+    ) async throws -> [HealthCheckResponseEntry] {
+        #if canImport(FirebaseFirestore) && canImport(FirebaseCore)
+        guard FirebaseApp.app() != nil else { return [] }
+        let db = Firestore.firestore()
+        let normalizedStoreID = normalizeStoreIdentifier(storeId)
+        guard !normalizedStoreID.isEmpty else { return [] }
+        let storeRef = await resolveStoreReference(db: db, organizationId: organizationId, storeId: normalizedStoreID)
+        let responseRef: CollectionReference
+        if let storeRef {
+            responseRef = storeRef.collection("healthCheckResponses")
+        } else {
+            responseRef = db.collection("organizations")
+                .document(organizationId)
+                .collection("stores")
+                .document(normalizedStoreID)
+                .collection("healthCheckResponses")
+        }
+
+        let snap = try await responseRef
+            .order(by: "submittedAt", descending: true)
+            .limit(to: 300)
+            .getDocuments()
+
+        return snap.documents.map { doc in
+            let data = doc.data()
+            let rawAnswers = data["answers"] as? [String: Any] ?? [:]
+            let normalizedAnswers = rawAnswers.reduce(into: [String: String]()) { partial, entry in
+                partial[entry.key] = stringifyAnswer(entry.value)
+            }
+            return HealthCheckResponseEntry(
+                id: doc.documentID,
+                healthCheckId: (data["healthCheckId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                healthCheckTitle: (data["healthCheckTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Health Check",
+                submittedByUid: (data["submittedByUid"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                submittedByName: (data["submittedByName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                roleTitle: (data["roleTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                submittedAt: dateValue(data["submittedAt"]) ?? Date.distantPast,
+                answers: normalizedAnswers
+            )
+        }
+        #else
+        _ = organizationId
+        _ = storeId
+        return []
+        #endif
+    }
+
     static func formMatchesAssignment(_ form: HealthCheckForm, membership: OrgMembership?) -> Bool {
         guard let membership else { return false }
         if membership.role == .owner {
@@ -834,6 +1015,37 @@ private enum HealthChecksRemoteService {
         }
         return trimmed
     }
+
+    private static func stringifyAnswer(_ value: Any) -> String {
+        if let array = value as? [Any] {
+            return array.map { stringifyAnswer($0) }.joined(separator: ", ")
+        }
+        if let bool = value as? Bool {
+            return bool ? "True" : "False"
+        }
+        if let number = value as? NSNumber {
+            return number.stringValue
+        }
+        if let string = value as? String {
+            return string
+        }
+        if value is NSNull {
+            return ""
+        }
+        return String(describing: value)
+    }
+
+    #if canImport(FirebaseFirestore)
+    private static func dateValue(_ raw: Any?) -> Date? {
+        if let date = raw as? Date {
+            return date
+        }
+        if let timestamp = raw as? Timestamp {
+            return timestamp.dateValue()
+        }
+        return nil
+    }
+    #endif
 
     #if canImport(FirebaseFirestore)
     private static func resolveStoreReference(

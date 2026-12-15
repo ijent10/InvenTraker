@@ -229,42 +229,27 @@ final class OrganizationService {
 #if canImport(FirebaseFirestore)
         if firestoreEnabled {
             let db = Firestore.firestore()
-            var nestedStoresByID: [String: StoreLocationRef] = [:]
+            var storesByID: [String: (priority: Int, store: StoreLocationRef)] = [:]
 
-            if let regionsSnapshot = try? await db.collection("organizations")
-                .document(organizationId)
-                .collection("regions")
+            func mergeStore(_ store: StoreLocationRef, priority: Int) {
+                if let existing = storesByID[store.id], existing.priority > priority {
+                    return
+                }
+                storesByID[store.id] = (priority: priority, store: store)
+            }
+
+            if let groupedStores = try? await db.collectionGroup("stores")
+                .whereField("organizationId", isEqualTo: organizationId)
+                .limit(to: 2000)
                 .getDocuments() {
-                for regionDoc in regionsSnapshot.documents {
-                    if let districtsSnapshot = try? await db.collection("organizations")
-                        .document(organizationId)
-                        .collection("regions")
-                        .document(regionDoc.documentID)
-                        .collection("districts")
-                        .getDocuments() {
-                        for districtDoc in districtsSnapshot.documents {
-                            if let nestedStoresSnapshot = try? await db.collection("organizations")
-                                .document(organizationId)
-                                .collection("regions")
-                                .document(regionDoc.documentID)
-                                .collection("districts")
-                                .document(districtDoc.documentID)
-                                .collection("stores")
-                                .getDocuments() {
-                                for storeDoc in nestedStoresSnapshot.documents {
-                                    if let store = decodeStore(from: storeDoc.data(), id: storeDoc.documentID) {
-                                        nestedStoresByID[store.id] = store
-                                    }
-                                }
-                            }
-                        }
-                    }
+                for storeDoc in groupedStores.documents {
+                    guard let store = decodeStore(from: storeDoc.data(), id: storeDoc.documentID) else { continue }
+                    let path = storeDoc.reference.path
+                    let isNested = path.contains("/regions/") && path.contains("/districts/")
+                    mergeStore(store, priority: isNested ? 2 : 1)
                 }
             }
 
-            // Canonical runtime path is nested regions/districts/stores.
-            // Keep root /stores as one-release fallback only when no nested stores are available.
-            var storesByID = nestedStoresByID
             if storesByID.isEmpty,
                let rootStoresSnapshot = try? await db.collection("organizations")
                 .document(organizationId)
@@ -272,12 +257,12 @@ final class OrganizationService {
                 .getDocuments() {
                 for storeDoc in rootStoresSnapshot.documents {
                     if let store = decodeStore(from: storeDoc.data(), id: storeDoc.documentID) {
-                        storesByID[store.id] = store
+                        mergeStore(store, priority: 0)
                     }
                 }
             }
 
-            let stores = Array(storesByID.values)
+            let stores = Array(storesByID.values.map(\.store))
                 .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             if !stores.isEmpty {
                 saveStoresLocal(stores, organizationId: organizationId)
@@ -1355,6 +1340,7 @@ final class OrganizationService {
 
         if canUseSpotCheck {
             modules.insert(.spotCheck)
+            modules.insert(.restock)
             actions.insert(.spotCheck)
         }
 
@@ -1429,7 +1415,7 @@ final class OrganizationService {
 
         // Keep operational modules available for custom roles with at least one operational capability.
         if !canManageInventory && (flags["manageOrders"] == true || flags["generateOrders"] == true || flags["manageTodo"] == true) {
-            modules.formUnion([.received, .expiration, .waste, .spotCheck])
+            modules.formUnion([.received, .expiration, .waste, .spotCheck, .restock])
         }
 
         // Keep production helpers discoverable for production-capable roles.

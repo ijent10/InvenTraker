@@ -29,6 +29,7 @@ final class AccountSessionStore: ObservableObject {
     private let inviteService: InviteService
     private let migrationCoordinator: MigrationCoordinator
     private var authCancellable: AnyCancellable?
+    private var lastAccessContextRefreshAt: Date = .distantPast
     #if canImport(FirebaseFirestore)
     private var membershipListener: ListenerRegistration?
     #endif
@@ -185,10 +186,41 @@ final class AccountSessionStore: ObservableObject {
             isLoading = true
             errorMessage = nil
             try await authService.updatePassword(currentPassword: currentPassword, newPassword: newPassword)
+            // Align with web-style security posture: require a fresh login after credential changes.
+            signOut()
+            errorMessage = "Password updated. Please sign in again."
         } catch {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+    }
+
+    func revalidateAuthSession() async {
+        guard firebaseUser != nil else { return }
+        do {
+            let stillValid = try await authService.validateCurrentSession()
+            if !stillValid {
+                signOut()
+            }
+        } catch {
+            if let authError = error as? AuthServiceError, authError == .sessionExpired {
+                signOut()
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func refreshAccessContextIfNeeded(
+        force: Bool = false,
+        minInterval: TimeInterval = 45
+    ) async {
+        guard firebaseUser != nil else { return }
+        let now = Date()
+        if !force, now.timeIntervalSince(lastAccessContextRefreshAt) < minInterval {
+            return
+        }
+        await refreshMembershipContext(showLoading: false)
+        lastAccessContextRefreshAt = Date()
     }
 
     func signOut() {
@@ -382,7 +414,7 @@ final class AccountSessionStore: ObservableObject {
         }
     }
 
-    private func refreshMembershipContext() async {
+    private func refreshMembershipContext(showLoading: Bool = true) async {
         guard let user = firebaseUser else {
             stopMembershipListener()
             organizations = []
@@ -397,7 +429,9 @@ final class AccountSessionStore: ObservableObject {
         }
 
         do {
-            isLoading = true
+            if showLoading {
+                isLoading = true
+            }
             didResolveStoreAccess = false
             organizations = try await organizationService.organizations(for: user.id)
             if let existing = activeOrganizationId,
@@ -428,7 +462,9 @@ final class AccountSessionStore: ObservableObject {
             needsTutorial = false
             rbacService.updateMembership(role: nil, permissionOverride: nil)
         }
-        isLoading = false
+        if showLoading {
+            isLoading = false
+        }
         didInitialize = true
     }
 
@@ -486,12 +522,7 @@ final class AccountSessionStore: ObservableObject {
             .document(userId)
         membershipListener = ref.addSnapshotListener { [weak self] _, _ in
             Task { @MainActor in
-                do {
-                    try await self?.loadActiveMembership()
-                    await self?.refreshStoresForActiveOrganization()
-                } catch {
-                    self?.errorMessage = error.localizedDescription
-                }
+                await self?.refreshMembershipContext(showLoading: false)
             }
         }
 #else

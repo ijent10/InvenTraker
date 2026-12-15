@@ -7,12 +7,13 @@ import FirebaseAuth
 import FirebaseCore
 #endif
 
-enum AuthServiceError: LocalizedError {
+enum AuthServiceError: LocalizedError, Equatable {
     case missingAuthProvider
     case invalidCredentials
     case unsupported
     case userUnavailable
     case missingEmail
+    case sessionExpired
 
     var errorDescription: String? {
         switch self {
@@ -26,6 +27,8 @@ enum AuthServiceError: LocalizedError {
             return "No authenticated user session is available."
         case .missingEmail:
             return "The signed-in account is missing an email address."
+        case .sessionExpired:
+            return "Your session expired. Please sign in again."
         }
     }
 }
@@ -219,6 +222,40 @@ final class AuthService: ObservableObject {
         throw AuthServiceError.unsupported
     }
 
+    func validateCurrentSession() async throws -> Bool {
+#if canImport(FirebaseAuth)
+        if firebaseEnabled {
+            guard let user = Auth.auth().currentUser else {
+                currentUser = nil
+                return false
+            }
+
+            do {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    user.reload { error in
+                        if let error {
+                            continuation.resume(throwing: error)
+                        } else {
+                            continuation.resume(returning: ())
+                        }
+                    }
+                }
+
+                _ = try await user.getIDTokenResult(forcingRefresh: true)
+                currentUser = SessionUser(id: user.uid, email: user.email, displayName: user.displayName)
+                return true
+            } catch {
+                if shouldForceSignOutAfterAuthError(error) {
+                    try? signOut()
+                    throw AuthServiceError.sessionExpired
+                }
+                throw error
+            }
+        }
+#endif
+        return currentUser != nil
+    }
+
     private func stableID(for email: String) -> String {
         "local-\(email.replacingOccurrences(of: "@", with: "_at_"))"
     }
@@ -237,5 +274,20 @@ final class AuthService: ObservableObject {
     private func saveFallbackUser(_ user: SessionUser) {
         guard let data = try? JSONEncoder().encode(user) else { return }
         UserDefaults.standard.set(data, forKey: fallbackUserKey)
+    }
+
+    private func shouldForceSignOutAfterAuthError(_ error: Error) -> Bool {
+#if canImport(FirebaseAuth)
+        let nsError = error as NSError
+        guard nsError.domain == AuthErrorDomain else { return false }
+        guard let code = AuthErrorCode(rawValue: nsError.code) else { return false }
+        return code == .userNotFound
+            || code == .invalidUserToken
+            || code == .userTokenExpired
+            || code == .userDisabled
+#else
+        _ = error
+        return false
+#endif
     }
 }

@@ -167,6 +167,7 @@ struct ExpirationView: View {
             )
             let refs = AuditObjectRefs(
                 organizationId: organizationId,
+                storeId: item.storeId,
                 itemId: item.id.uuidString,
                 orderId: nil,
                 batchIds: [batch.id.uuidString]
@@ -365,6 +366,7 @@ private struct ExpirationQuickCheckView: View {
             )
             let refs = AuditObjectRefs(
                 organizationId: organizationId,
+                storeId: item.storeId,
                 itemId: item.id.uuidString,
                 orderId: nil,
                 batchIds: [batch.id.uuidString]

@@ -297,6 +297,42 @@ export async function reviewItemSubmission(input: {
   return result.data
 }
 
+export async function resetUserCredentials(input: {
+  orgId: string
+  targetUserId?: string
+  targetEmail?: string
+  revokeSessions?: boolean
+  generateResetLink?: boolean
+}): Promise<{
+  ok: boolean
+  orgId: string
+  targetUserId: string
+  targetEmail: string
+  resetLink?: string | null
+  revokedSessions: boolean
+} | null> {
+  if (!functions) return null
+  const callable = httpsCallable<
+    {
+      orgId: string
+      targetUserId?: string
+      targetEmail?: string
+      revokeSessions?: boolean
+      generateResetLink?: boolean
+    },
+    {
+      ok: boolean
+      orgId: string
+      targetUserId: string
+      targetEmail: string
+      resetLink?: string | null
+      revokedSessions: boolean
+    }
+  >(functions, "resetUserCredentials")
+  const result = await callable(input)
+  return result.data
+}
+
 export async function savePublicSiteContentByCallable(input: {
   privacyContent?: string
   termsContent?: string

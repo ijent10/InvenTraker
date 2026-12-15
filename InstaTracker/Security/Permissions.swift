@@ -5,6 +5,7 @@ enum AppModule: String, CaseIterable, Codable {
     case production
     case chopUp
     case spotCheck
+    case restock
     case healthChecks
     case expiration
     case waste
@@ -24,6 +25,8 @@ enum AppModule: String, CaseIterable, Codable {
             return "Chop Items"
         case .spotCheck:
             return "Spot Check"
+        case .restock:
+            return "Restock"
         case .healthChecks:
             return "Health Checks"
         case .toDo:
@@ -105,7 +108,7 @@ enum PermissionMatrix {
             )
         case .employee:
             return RolePermissions(
-                modules: [.inventory, .production, .chopUp, .spotCheck, .healthChecks, .expiration, .waste, .orders, .toDo, .received, .transfers, .insights, .account],
+                modules: [.inventory, .production, .chopUp, .spotCheck, .restock, .healthChecks, .expiration, .waste, .orders, .toDo, .received, .transfers, .insights, .account],
                 actions: [
                     .generateOrder,
                     .receiveInventory,
@@ -138,6 +141,7 @@ extension HomeSection {
         case .production: return .production
         case .chopUp: return .chopUp
         case .spotCheck: return .spotCheck
+        case .restock: return .restock
         case .healthChecks: return .healthChecks
         case .expiration: return .expiration
         case .waste: return .waste
